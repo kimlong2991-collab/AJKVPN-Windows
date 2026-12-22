@@ -56,6 +56,9 @@ static const Pair kKhmer[] = {
     {"Device", "ឧបករណ៍"},
     {"App", "កម្មវិធី"},
     {"Theme", "រូបរាង"},
+    {"Holiday themes", "រូបរាងបុណ្យ"},
+    {"Colours", "ពណ៌"},
+    {"Moving effects: snow, fireworks, lanterns and flowers", "ចលនា៖ ព្រិល កាំជ្រួច គោម និងផ្កា"},
     {"Settings", "ការកំណត់"},
     {"Language", "ភាសា"},
     {"Import subscription URL", "នាំចូល Subscription"},
@@ -434,8 +437,8 @@ static const Pair kKhmer[] = {
     {"QUIC through tunnel (HTTP/3 over XUDP; off = apps use TCP, often faster)", "QUIC តាម tunnel (បិទ = ប្រើ TCP ច្រើនតែលឿនជាង)"},
     {"AJKVPN for Windows", "AJKVPN សម្រាប់ Windows"},
     {"AJK protocol client", "AJK protocol client"},
-    {"Version 1.3.8 · client for the AJK protocol (ajk:// links)", "Version 1.3.8 · App សម្រាប់ AJK protocol (link ajk://)"},
-    {"Version 1.3.8", "Version 1.3.8"},
+    {"Version 1.3.9 · client for the AJK protocol (ajk:// links)", "Version 1.3.9 · App សម្រាប់ AJK protocol (link ajk://)"},
+    {"Version 1.3.9", "Version 1.3.9"},
     {"client for the AJK protocol (ajk:// links)", "App សម្រាប់ AJK protocol (link ajk://)"},
     {"Developer docs — own subscription script, device limit, expiry, expired text, lock encryption", "ឯកសារ Developer — Subscription script, កំណត់ឧបករណ៍, ថ្ងៃផុតកំណត់"},
     {"Lock — receiver sees only name, expiry date and UID", "Lock — អ្នកទទួលឃើញតែឈ្មោះ ថ្ងៃផុតកំណត់ និង UID"},
@@ -471,6 +474,10 @@ static const Pair kKhmer[] = {
 };
 
 static const Pair kThemes[] = {
+    {"Christmas", "បុណ្យណូអែល"},
+    {"New Year", "ឆ្នាំថ្មីសកល"},
+    {"Chinese New Year", "ចូលឆ្នាំចិន"},
+    {"Khmer New Year", "ចូលឆ្នាំខ្មែរ"},
     {"Midnight", "យប់ជ្រៅ"},
     {"Ocean", "សមុទ្រ"},
     {"Sunset", "ថ្ងៃលិច"},

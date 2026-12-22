@@ -2,6 +2,7 @@
 #include "l10n.h"
 #include "flags.h"
 #include "dialogs.h"
+#include "holiday.h"
 #include "qr.h"
 #include "subscription.h"
 #include "sysproxy.h"
@@ -176,7 +177,8 @@ void MainWindow::buildUi() {
     h->addWidget(side);
 
     // ---- right column
-    auto* right = new QWidget; right->setObjectName("content"); auto* rv = new QVBoxLayout(right); rv->setContentsMargins(0, 0, 0, 0); rv->setSpacing(0);
+    const int footerH = 100;
+    auto* right = new HolidayPane(footerH); auto* rv = new QVBoxLayout(right); rv->setContentsMargins(0, 0, 0, 0); rv->setSpacing(0);
     auto* head = new QWidget; auto* hh = new QHBoxLayout(head); hh->setContentsMargins(28, 22, 28, 8); hh->setSpacing(10);
     auto* tcol = new QVBoxLayout; tcol->setSpacing(0); title_ = lbl("Servers", "title"); statusLabel_ = lbl("", "muted"); tcol->addWidget(title_); tcol->addWidget(statusLabel_);
     hh->addLayout(tcol); hh->addStretch();
@@ -202,6 +204,7 @@ void MainWindow::buildUi() {
     static_cast<QScrollArea*>(chipBar_)->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff); chipBar_->setFixedHeight(50);
     chipHost_ = new QWidget; chipHost_->setObjectName("content"); new QHBoxLayout(chipHost_);
     static_cast<QScrollArea*>(chipBar_)->setWidget(chipHost_); chipBar_->hide();
+    chipHost_->setAutoFillBackground(false);                         // setWidget() turns it on; the holiday scene must show through
     auto* cw = new QWidget; auto* cl = new QVBoxLayout(cw); cl->setContentsMargins(28, 0, 28, 0); cl->addWidget(chipBar_); rv->addWidget(cw);
     subInfo_ = lbl("", "muted");
     subUpdate_ = new SpinButton; subUpdate_->hide(); connect(subUpdate_, &QAbstractButton::clicked, this, [this] { updateSub(folderSub_); });
@@ -219,6 +222,15 @@ void MainWindow::buildUi() {
         grid_->setViewport(top, scroll_->viewport()->height());
     };
     scroll_->setWidget(listHost_); stack_->addWidget(scroll_);
+    listHost_->setAutoFillBackground(false);
+    // holiday scene: what is hidden behind a card is not repainted while things move
+    right->covered = [this, right] {
+        QRegion hidden;
+        if (!scroll_->isVisible()) return hidden;
+        const QRect view(scroll_->viewport()->mapTo(right, QPoint(0, 0)), scroll_->viewport()->size());
+        for (auto* c : grid_->live()) if (c->isVisible() && !c->id().startsWith("sub:")) hidden += QRect(c->mapTo(right, QPoint(0, 0)), c->size()).adjusted(8, 8, -8, -8) & view;
+        return hidden;
+    };
     connect(scroll_->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] { syncViewport_(); });
     emptyState_ = new QWidget; auto* ev = new QVBoxLayout(emptyState_); ev->setAlignment(Qt::AlignCenter); ev->setSpacing(10);
     auto* big = new QLabel("A"); big->setAlignment(Qt::AlignCenter); big->setFixedSize(84, 84); big->setObjectName("bigA");
@@ -232,7 +244,7 @@ void MainWindow::buildUi() {
     rv->addWidget(stack_, 1);
 
     // ---- footer: selected server + power button
-    auto* foot = new QFrame; foot->setObjectName("footer"); foot->setFixedHeight(100);
+    auto* foot = new QFrame; foot->setObjectName("footer"); foot->setFixedHeight(footerH);
     auto* fh = new QHBoxLayout(foot); fh->setContentsMargins(28, 10, 28, 10); fh->setSpacing(16);
     auto* fc = new QVBoxLayout; fc->setSpacing(2); serverName_ = lbl("", "h2"); serverSub_ = lbl("", "muted"); fc->addStretch(); fc->addWidget(serverName_); fc->addWidget(serverSub_); fc->addStretch();
     fh->addLayout(fc, 1);
@@ -280,7 +292,7 @@ void MainWindow::applyTheme() {
     const Palette& p = Themes::instance().current();
     qApp->setStyleSheet(buildStyleSheet(p));
     // the big "A" of the empty state
-    emptyState_->findChild<QLabel*>("bigA")->setStyleSheet(QString("background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 %1, stop:1 %2); color: white; font-size: 34pt; font-weight: 800; border-radius: 26px;").arg(p.a.name(), p.b.name()));
+    emptyState_->findChild<QLabel*>("bigA")->setStyleSheet(QString("background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 %1, stop:1 %2); color: %3; font-size: 34pt; font-weight: 800; border-radius: 26px;").arg(p.a.name(), p.b.name(), p.onAccent().name()));
     for (auto* c : grid_->live()) c->update();
     for (auto* b : navButtons_) { b->setIcon(navIcon(b->property("icon_name").toString(), p.a)); b->style()->unpolish(b); b->style()->polish(b); }
 }

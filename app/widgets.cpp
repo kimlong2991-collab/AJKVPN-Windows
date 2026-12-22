@@ -102,7 +102,8 @@ QString buildStyleSheet(const Palette& p) {
     QString s = QString(R"(
 QWidget { color: %1; font-family: "Segoe UI Variable", "Segoe UI", "Leelawadee UI", "Khmer UI", "Noto Sans Khmer", sans-serif; font-size: 10pt; }
 QMainWindow, QDialog { background: %2; }
-QWidget#root, QWidget#content { background: %2; }
+QWidget#root { background: %2; }
+QWidget#content { background: @content; }
 QFrame#sidebar { background: %3; border-right: 1px solid %6; }
 QFrame#footer { background: %3; border-top: 1px solid %6; }
 QFrame#panel { background: %3; border: 1px solid %6; border-radius: 14px; }
@@ -117,7 +118,7 @@ QPushButton { background: %5; border: 1px solid %6; border-radius: 10px; padding
 QPushButton:hover { background: %7; }
 QPushButton:pressed { background: %6; }
 QPushButton:disabled { color: %4; }
-QPushButton[kind="primary"] { border: none; color: white; background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 %8, stop:1 %9); }
+QPushButton[kind="primary"] { border: none; color: @on; background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 %8, stop:1 %9); }
 QPushButton[kind="primary"]:hover { background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 %9, stop:1 %8); }
 QPushButton[kind="danger"] { color: #ef4444; }
 QPushButton[kind="ghost"] { background: transparent; border: none; }
@@ -126,8 +127,8 @@ QPushButton[kind="nav"] { background: transparent; border: none; text-align: lef
 QPushButton[kind="nav"]:hover { background: %5; }
 QPushButton[kind="nav"][active="true"] { background: %5; color: %8; }
 QPushButton[kind="chip"] { background: %3; border: 1px solid %6; border-radius: 15px; padding: 6px 14px; }
-QPushButton[kind="chip"]:checked { color: white; border: none; background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 %8, stop:1 %9); }
-QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QComboBox { background: %5; border: 1px solid %6; border-radius: 10px; padding: 8px 10px; selection-background-color: %8; selection-color: white; }
+QPushButton[kind="chip"]:checked { color: @on; border: none; background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 %8, stop:1 %9); }
+QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QComboBox { background: %5; border: 1px solid %6; border-radius: 10px; padding: 8px 10px; selection-background-color: %8; selection-color: @on; }
 QLineEdit:focus, QPlainTextEdit:focus, QSpinBox:focus, QComboBox:focus { border: 1px solid %8; }
 QComboBox::drop-down { border: none; width: 26px; }
 QComboBox QAbstractItemView { background: %3; border: 1px solid %6; selection-background-color: %7; selection-color: %1; outline: none; padding: 4px; }
@@ -145,6 +146,8 @@ QScrollBar:horizontal { height: 0; }
 QToolTip { background: %3; color: %1; border: 1px solid %6; padding: 6px; border-radius: 8px; }
 QMessageBox { background: %2; }
 )").arg(tx, bg, card, mut, card2, line, rgba(p.tx, p.dark ? 22 : 14), a, b);
+    s.replace("@on", p.onAccent().name());
+    s.replace("@content", p.holiday() ? QString("transparent") : bg);       // the scene (HolidayPane) shows between the cards
     return s;
 }
 
@@ -205,7 +208,7 @@ void ConnectButton::paintEvent(QPaintEvent*) {
     const int iconW = 20, gap = 10, tw = fm.horizontalAdvance(text);
     const qreal x0 = r.center().x() - (iconW + gap + tw) / 2.0;
     QPointF ic(x0 + iconW / 2.0, r.center().y());
-    QColor fg = Qt::white; if (dis) fg.setAlphaF(0.7);
+    QColor fg = mode_ == On ? QColor(Qt::white) : pal.onAccent(); if (dis) fg.setAlphaF(0.7);
     g.setPen(QPen(fg, 2.4, Qt::SolidLine, Qt::RoundCap)); g.setBrush(Qt::NoBrush);
     if (mode_ == Busy) {                                          // spinner arc
         g.drawArc(QRectF(ic.x() - 8, ic.y() - 8, 16, 16), int(-phase_ * 360 * 16), 270 * 16);
@@ -331,7 +334,7 @@ void ServerCard::paintHeader(QPainter& g) {
     QLinearGradient gr(box.topLeft(), box.bottomRight()); gr.setColorAt(0, pal.a); gr.setColorAt(1, pal.b);
     g.setPen(Qt::NoPen); g.setBrush(gr); g.drawRoundedRect(box, 12, 12);
     g.save(); g.translate(box.topLeft() + QPointF(10, 10)); g.scale(20.0 / 24, 20.0 / 24);          // ic_inbox
-    g.setPen(QPen(Qt::white, 2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin)); g.setBrush(Qt::NoBrush);
+    g.setPen(QPen(pal.onAccent(), 2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin)); g.setBrush(Qt::NoBrush);
     g.drawPolyline(QPolygonF{QPointF(22, 12), QPointF(16, 12), QPointF(14, 15), QPointF(10, 15), QPointF(8, 12), QPointF(2, 12)});
     g.drawPolygon(QPolygonF{QPointF(5.5, 5), QPointF(2, 12), QPointF(2, 19), QPointF(3, 20), QPointF(21, 20), QPointF(22, 19), QPointF(22, 12), QPointF(18.5, 5), QPointF(17, 4), QPointF(7, 4)});
     g.restore();
@@ -737,7 +740,8 @@ void FolderChip::paintEvent(QPaintEvent*) {
         QColor bg = Palette::mix(pal.card, pal.card2, hover_ ? 0.6 : 0.0);
         g.fillPath(path, bg);
     }
-    QColor fg = on_ ? QColor(Qt::white) : pal.tx, ic = on_ ? QColor(Qt::white) : pal.a, cc = on_ ? QColor(255, 255, 255, 205) : pal.mut;
+    QColor on = pal.onAccent(), soft = on; soft.setAlpha(205);
+    QColor fg = on_ ? on : pal.tx, ic = on_ ? on : pal.a, cc = on_ ? soft : pal.mut;
     qreal x = r.left() + 12, cy = r.center().y();
     g.setPen(QPen(ic, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin)); g.setBrush(Qt::NoBrush);
     if (gid_.isEmpty()) { for (int a = 0; a < 2; a++) for (int b = 0; b < 2; b++) g.drawRoundedRect(QRectF(x + a * 8, cy - 7.5 + b * 8, 6.5, 6.5), 1.6, 1.6); }     // grid
@@ -821,7 +825,7 @@ void LangRow::paintEvent(QPaintEvent*) {
     if (picked) {                                                 // check dot
         const QPointF c(width() - 24, height() / 2.0);
         g.setPen(Qt::NoPen); g.setBrush(p.a); g.drawEllipse(c, 9, 9);
-        g.setPen(QPen(Qt::white, 2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin)); g.setBrush(Qt::NoBrush);
+        g.setPen(QPen(p.onAccent(), 2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin)); g.setBrush(Qt::NoBrush);
         g.drawPolyline(QPolygonF{c + QPointF(-4, 0), c + QPointF(-1.2, 3), c + QPointF(4.2, -3)});
     } else if (!chooser_) {                                       // the menu row: a small chevron
         const QPointF c(width() - 20, height() / 2.0);

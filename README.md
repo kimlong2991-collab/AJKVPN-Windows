@@ -1,6 +1,6 @@
 # AJKVPN for Windows (C++ / Qt 6)
 
-Desktop port of the AJKVPN Android app: same `ajk://` links, same 13 themes, same server list / groups /
+Desktop port of the AJKVPN Android app: same `ajk://` links, same 17 themes (4 holiday themes), same server list / groups /
 subscriptions / clipboard import, redesigned for a mouse-and-keyboard desktop (sidebar = the phone's drawer,
 dialogs = the phone's bottom sheets, card grid, tray icon).
 
@@ -36,6 +36,15 @@ dialogs = the phone's bottom sheets, card grid, tray icon).
   session), and in TUN mode a quiet UDP session is kept for 3 min (tun2socks' 1 min default cut pauses in a match).
 - Off: only DNS goes over UDP. Changing the switch while connected takes effect at once.
 - tests/udp_test.cpp: SOCKS5 UDP -> AJK UDP -> echo, and the switch (also run on GitHub; mock_server.py speaks AJK UDP).
+
+## 1.3.9 - holiday themes (like Android and iOS)
+- Theme > "Holiday themes": Christmas (snow, pines, cabin, lights), New Year (city, fireworks, the coming year in gold),
+  Chinese New Year (pagodas, lucky clouds, sky lanterns, plum flowers), Khmer New Year (Angkor Wat, lotus pond, sugar
+  palms, rumdul and champey flowers, flags). Own colours + a living scene behind the server cards.
+- `app/holiday.cpp` draws everything in code (no image files). The scene is one pixmap; 30 times a second only the small
+  areas where something moved are repainted, never those under a card. 10 times a second when another program is in
+  front, not at all when minimized / in the tray or with "Moving effects" off.
+- `Palette::onAccent`: dark text on the gold buttons of New Year / Chinese New Year.
 
 ## 1.3.8 - Cloudflare WARP, DNS / DNS2 / VDNS stay fast on long connections
 - Settings > "Cloudflare WARP" (TUN mode only, off at first, like the Android app): PC -> your server -> Cloudflare WARP,

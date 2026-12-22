@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(AJKVPN VERSION 1.3.8 LANGUAGES CXX)
+project(AJKVPN VERSION 1.3.9 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
@@ -50,7 +50,7 @@ FetchContent_Declare(zxing
 FetchContent_MakeAvailable(zxing)
 
 set(APP_SRC
-    app/main.cpp app/mainwindow.cpp app/widgets.cpp app/dialogs.cpp app/store.cpp
+    app/main.cpp app/mainwindow.cpp app/widgets.cpp app/holiday.cpp app/holiday.h app/dialogs.cpp app/store.cpp
     app/subscription.cpp app/flags.cpp app/l10n.cpp app/l10n.h app/strings_km.h app/vpncontroller.cpp app/sysproxy.cpp app/tunmode.cpp app/qr.cpp app/qr.h
     app/resources/resources.qrc
     app/theme.h app/logowidget.h app/flags.h app/widgets.h app/dialogs.h app/mainwindow.h app/store.h app/subscription.h app/vpncontroller.h)  # headers listed so AUTOMOC sees Q_OBJECT in header-only classes (Themes)

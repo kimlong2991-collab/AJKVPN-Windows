@@ -1,4 +1,4 @@
-// 13 colour themes (same table as the Android app) with a 350 ms cross-fade.
+// 13 colour themes + 4 holiday themes (same table as the phone app) with a 350 ms cross-fade.
 #pragma once
 #include <QColor>
 #include <QObject>
@@ -11,6 +11,9 @@ struct Palette {
     QString id, name;
     QColor bg, card, card2, tx, mut, a, b;
     bool dark = true;
+    // Text and icons on the a -> b gradient: dark on the bright gold of New Year / Chinese New Year, else white.
+    QColor onAccent() const { return id == "newyear" || id == "chinese" ? QColor("#3a1408") : QColor(255, 255, 255); }
+    bool holiday() const { return id == "christmas" || id == "newyear" || id == "chinese" || id == "khmer"; }   // has a scene (holiday.h)
     static QColor mix(const QColor& x, const QColor& y, qreal t) {
         return QColor::fromRgbF(x.redF() + (y.redF() - x.redF()) * t, x.greenF() + (y.greenF() - x.greenF()) * t, x.blueF() + (y.blueF() - x.blueF()) * t);
     }
@@ -29,6 +32,9 @@ public:
     const std::vector<Palette>& all() const { return all_; }
     const Palette& current() const { return cur_; }
     QString selectedId() const { return selected_; }
+    // Snow, fireworks, lanterns and flowers of the holiday themes move (Theme > Moving effects).
+    bool effects() const { return effects_; }
+    void setEffects(bool on) { effects_ = on; QSettings("AJKVPN", "ui").setValue("holiday_fx", on); emit changed(); }
     void select(const QString& id, bool animate = true) {
         const Palette* to = nullptr;
         for (const auto& p : all_) if (p.id == id) to = &p;
@@ -65,6 +71,11 @@ private:
         p("cloud", "Cloud", "#eef6ff", "#ffffff", "#e3effd", "#0f2a43", "#607b96", "#2563eb", "#06b6d4", false);
         p("peach", "Peach", "#fff4ee", "#ffffff", "#ffe9de", "#3b1f14", "#94705f", "#ff7a45", "#ff4d8d", false);
         p("mint", "Mint", "#eefaf4", "#ffffff", "#def5e9", "#12332a", "#5f8a78", "#10b981", "#06b6d4", false);
+        p("christmas", "Christmas", "#0b1f2c", "#14323f", "#1c4353", "#f2f8fa", "#a3bec8", "#f0485d", "#f4694f", true);
+        p("newyear", "New Year", "#0c0e26", "#191b40", "#252857", "#f6f3ff", "#a9a6d0", "#ffd36b", "#ff7ab8", true);
+        p("chinese", "Chinese New Year", "#3a0a11", "#58131b", "#701c24", "#fff3e0", "#e0ad9d", "#ffc64d", "#ff8f45", true);
+        p("khmer", "Khmer New Year", "#fff0cf", "#ffffff", "#fff1d6", "#43210c", "#855f3f", "#d9541e", "#d63a7a", false);
+        effects_ = QSettings("AJKVPN", "ui").value("holiday_fx", true).toBool();
         selected_ = QSettings("AJKVPN", "ui").value("theme", "light").toString();   // first install: Light, like the phone app
         cur_ = all_[9];
         for (const auto& x : all_) if (x.id == selected_) cur_ = x;
@@ -73,5 +84,6 @@ private:
     std::vector<Palette> all_;
     Palette cur_;
     QString selected_;
+    bool effects_ = true;
     QVariantAnimation* anim_ = nullptr;
 };
