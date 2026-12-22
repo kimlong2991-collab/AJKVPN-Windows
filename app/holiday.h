@@ -1,4 +1,4 @@
-// Living scenes of the holiday themes (Christmas, New Year, Chinese New Year, Khmer New Year), drawn in code like the phone
+// Living scenes of the holiday themes (Christmas, New Year, Chinese New Year, Khmer New Year, Water Festival) and the stars of the AnajakVPN theme, drawn in code like the phone
 // app's HolidayArt.kt: a still background (sky, scene on the ground line, garland) in one pixmap, and small things moving over it.
 #pragma once
 #include <QElapsedTimer>
@@ -13,7 +13,7 @@
 
 class HolidayArt {
 public:
-    enum Kind { None, Christmas, NewYear, Chinese, Khmer };
+    enum Kind { None, Christmas, NewYear, Chinese, Khmer, Water, Night };
     static Kind kindOf(const QString& themeId);
     explicit HolidayArt(Kind k) : kind_(k) {}
     Kind kind() const { return kind_; }
@@ -23,12 +23,17 @@ public:
     const QPixmap& still() const { return still_; }
     // The moving things at time t (seconds): painted with g, and / or their areas added to `area`.
     void moving(QPainter* g, QRegion* area, double t) const;
+    // AnajakVPN theme: the stars drift up, faster while connecting. mood: 0 = off, 1 = connecting, 2 = on.
+    void advance(double t, int mood);
+    // Its picture for the theme picker: stars, glass cards, the bottom bar with the red button (w x h pixels).
+    static void nightPreview(QPainter& g, double w, double h);
 
 private:
     Kind kind_;
     double w_ = 0, h_ = 0, ground_ = 0, scale_ = 1, dpr_ = 1;      // w_, h_, ground_ in scene units (pixels / scale)
     QPixmap still_;
-    std::vector<QPixmap> sprites_;
+    std::vector<QPixmap> sprites_, boats_;
+    double travel_ = 0, last_ = 0;
 
     QPixmap canvas(double w, double h, const std::function<void(QPainter&)>& paint) const;
     void sky(QPainter& g) const;
@@ -36,6 +41,9 @@ private:
     void city(QPainter& g) const;
     void pagodas(QPainter& g) const;
     void angkor(QPainter& g) const;
+    void palace(QPainter& g) const;
+    void stars(QPainter* g, QRegion* area, double t) const;
+    void river(QPainter* g, QRegion* area, double t) const;
     void garland(QPainter& g) const;
     void makeSprites();
     void land(QPainter& g, const QColor& c, double y, double amp, double shift) const;
@@ -56,6 +64,7 @@ class HolidayPane : public QWidget {
 public:
     explicit HolidayPane(int footerHeight, QWidget* parent = nullptr);
     std::function<QRegion()> covered;                   // areas hidden by cards, in this widget's coordinates
+    void setMood(int m) { mood_ = m; }                  // 0 = off, 1 = connecting, 2 = connected (AnajakVPN theme)
 protected:
     void paintEvent(QPaintEvent*) override;
     void resizeEvent(QResizeEvent*) override;
@@ -63,7 +72,7 @@ protected:
     void hideEvent(QHideEvent*) override;
 private:
     HolidayArt art_{HolidayArt::None};
-    int footer_;
+    int footer_, mood_ = 0;
     bool stale_ = true, moving_ = false;
     QTimer timer_;
     QElapsedTimer clock_;

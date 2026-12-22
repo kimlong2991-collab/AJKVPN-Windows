@@ -37,6 +37,14 @@ dialogs = the phone's bottom sheets, card grid, tray icon).
 - Off: only DNS goes over UDP. Changing the switch while connected takes effect at once.
 - tests/udp_test.cpp: SOCKS5 UDP -> AJK UDP -> echo, and the switch (also run on GitHub; mock_server.py speaks AJK UDP).
 
+## 1.3.10 - AnajakVPN and Water Festival themes (like Android and iOS)
+- **AnajakVPN**: black sky with drifting stars (faster while connecting), glass cards, gold title, glossy Connect button
+  (red = off, amber = connecting, green = on), night surfaces, menu icons in their own colours, font Dangrek (Khmer + Latin,
+  SIL OFL 1.1, `app/resources/fonts`). `Palette::night()` marks every place that differs; other themes are unchanged.
+- **Water Festival** (Bon Om Touk): Royal Palace at full moon, racing boats with paddling crews, lotus floats with candles,
+  fireworks, paper lanterns (`HolidayArt::Water`).
+- Theme dialog: "Special themes" (6 in one row), colours 5 per row.
+
 ## 1.3.9 - holiday themes (like Android and iOS)
 - Theme > "Holiday themes": Christmas (snow, pines, cabin, lights), New Year (city, fireworks, the coming year in gold),
   Chinese New Year (pagodas, lucky clouds, sky lanterns, plum flowers), Khmer New Year (Angkor Wat, lotus pond, sugar

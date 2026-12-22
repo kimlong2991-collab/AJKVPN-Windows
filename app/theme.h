@@ -1,4 +1,4 @@
-// 13 colour themes + 4 holiday themes (same table as the phone app) with a 350 ms cross-fade.
+// 13 colour themes + 6 special themes: AnajakVPN and 5 holidays (same table as the phone app) with a 350 ms cross-fade.
 #pragma once
 #include <QColor>
 #include <QObject>
@@ -11,9 +11,25 @@ struct Palette {
     QString id, name;
     QColor bg, card, card2, tx, mut, a, b;
     bool dark = true;
-    // Text and icons on the a -> b gradient: dark on the bright gold of New Year / Chinese New Year, else white.
-    QColor onAccent() const { return id == "newyear" || id == "chinese" ? QColor("#3a1408") : QColor(255, 255, 255); }
-    bool holiday() const { return id == "christmas" || id == "newyear" || id == "chinese" || id == "khmer"; }   // has a scene (holiday.h)
+    // Text and icons on the a -> b gradient: dark on the bright gold of New Year / Chinese New Year / AnajakVPN, else white.
+    QColor onAccent() const { return id == "newyear" || id == "chinese" || night() ? QColor("#3a1408") : QColor(255, 255, 255); }
+    bool holiday() const { return id == "christmas" || id == "newyear" || id == "chinese" || id == "khmer" || id == "waterfest" || night(); }   // has a scene (holiday.h)
+    // "AnajakVPN": the look of the AnajakVPN app - also glass cards, a glossy red / amber / green button, coloured menu icons and its font.
+    bool night() const { return id == "anajak"; }
+    // Icon of a menu entry: its own colour in the AnajakVPN theme, else the accent.
+    QColor navColor(const QString& icon) const {
+        if (!night()) return a;
+        if (icon == "servers") return QColor("#5b8cff");
+        if (icon == "add") return QColor("#22d3ee");
+        if (icon == "clipboard") return QColor("#38bdf8");
+        if (icon == "qr") return QColor("#3ddc97");
+        if (icon == "globe") return QColor("#2dd4bf");
+        if (icon == "folder") return QColor("#f3b94d");
+        if (icon == "bolt") return QColor("#ffd54a");
+        if (icon == "palette") return QColor("#c084fc");
+        if (icon == "sliders") return QColor("#f3b94d");
+        return QColor("#5b8cff");
+    }
     static QColor mix(const QColor& x, const QColor& y, qreal t) {
         return QColor::fromRgbF(x.redF() + (y.redF() - x.redF()) * t, x.greenF() + (y.greenF() - x.greenF()) * t, x.blueF() + (y.blueF() - x.blueF()) * t);
     }
@@ -71,10 +87,12 @@ private:
         p("cloud", "Cloud", "#eef6ff", "#ffffff", "#e3effd", "#0f2a43", "#607b96", "#2563eb", "#06b6d4", false);
         p("peach", "Peach", "#fff4ee", "#ffffff", "#ffe9de", "#3b1f14", "#94705f", "#ff7a45", "#ff4d8d", false);
         p("mint", "Mint", "#eefaf4", "#ffffff", "#def5e9", "#12332a", "#5f8a78", "#10b981", "#06b6d4", false);
+        p("anajak", "AnajakVPN", "#050507", "#14151b", "#1a202b", "#f2f5fa", "#8c95a8", "#f3b94d", "#ffd54a", true);
         p("christmas", "Christmas", "#0b1f2c", "#14323f", "#1c4353", "#f2f8fa", "#a3bec8", "#f0485d", "#f4694f", true);
         p("newyear", "New Year", "#0c0e26", "#191b40", "#252857", "#f6f3ff", "#a9a6d0", "#ffd36b", "#ff7ab8", true);
         p("chinese", "Chinese New Year", "#3a0a11", "#58131b", "#701c24", "#fff3e0", "#e0ad9d", "#ffc64d", "#ff8f45", true);
         p("khmer", "Khmer New Year", "#fff0cf", "#ffffff", "#fff1d6", "#43210c", "#855f3f", "#d9541e", "#d63a7a", false);
+        p("waterfest", "Water Festival", "#071c33", "#0f2c4a", "#173b5f", "#eff8ff", "#9dbdd8", "#1c9fd2", "#2f6fe8", true);
         effects_ = QSettings("AJKVPN", "ui").value("holiday_fx", true).toBool();
         selected_ = QSettings("AJKVPN", "ui").value("theme", "light").toString();   // first install: Light, like the phone app
         cur_ = all_[9];
@@ -87,3 +105,6 @@ private:
     bool effects_ = true;
     QVariantAnimation* anim_ = nullptr;
 };
+
+// Bold text painted by hand. The AnajakVPN theme's font (Dangrek) has one weight, which is already heavy: Windows must not thicken it.
+inline bool boldOk() { return !Themes::instance().current().night(); }

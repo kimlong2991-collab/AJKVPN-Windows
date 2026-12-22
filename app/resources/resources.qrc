@@ -13,6 +13,10 @@
     <file alias="7.png">logo/7.png</file>
     <file alias="8.png">logo/8.png</file>
   </qresource>
+  <qresource prefix="/fonts">
+    <file alias="anajak.ttf">fonts/anajak.ttf</file>
+    <file alias="anajak-OFL.txt">fonts/anajak-OFL.txt</file>
+  </qresource>
   <qresource prefix="/docs">
     <file>subscription_docs.txt</file>
   </qresource>

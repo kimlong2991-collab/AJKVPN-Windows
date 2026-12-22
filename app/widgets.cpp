@@ -146,6 +146,22 @@ QScrollBar:horizontal { height: 0; }
 QToolTip { background: %3; color: %1; border: 1px solid %6; padding: 6px; border-radius: 8px; }
 QMessageBox { background: %2; }
 )").arg(tx, bg, card, mut, card2, line, rgba(p.tx, p.dark ? 22 : 14), a, b);
+    if (p.night()) {                                                        // AnajakVPN: its font (one heavy weight), night surfaces, glass buttons
+        s.replace("font-family: ", "font-family: \"Dangrek\", ");
+        s.replace("font-weight: 600", "font-weight: 400"); s.replace("font-weight: 700", "font-weight: 400");
+        s += QString(R"(
+QMainWindow, QWidget#root { background: #050507; }
+QDialog, QMessageBox, QFrame#sidebar, QFrame#footer { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #0b0e14, stop:1 #161b25); }
+QFrame#sidebar { border-right: 1px solid #232a38; }
+QFrame#footer { border-top: 1px solid #232a38; }
+QFrame#panel, QFrame#soft { background: #10141c; border: 1px solid #232a38; }
+QMenu, QToolTip { background: #10141c; border: 1px solid #232a38; }
+QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QComboBox { background: #141923; border: 1px solid #232a38; }
+QPushButton { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 rgba(255,255,255,36), stop:1 rgba(255,255,255,10)); border: 1px solid rgba(255,255,255,46); }
+QPushButton:hover { background: rgba(255,255,255,44); }
+QLabel[role="title"], QLabel#brandName { color: #ffd600; }
+)");
+    }
     s.replace("@on", p.onAccent().name());
     s.replace("@content", p.holiday() ? QString("transparent") : bg);       // the scene (HolidayPane) shows between the cards
     return s;
@@ -183,6 +199,13 @@ void ConnectButton::paintEvent(QPaintEvent*) {
         if (hover_ && !dis) { c1 = QColor(248, 113, 113); c2 = QColor(220, 38, 38); }   // "Disconnect"
         else { c1 = QColor(52, 211, 120); c2 = QColor(22, 163, 74); }
     } else if (hover_ && !down && !dis) { c1 = c1.lighter(112); c2 = c2.lighter(112); }
+    if (pal.night()) {                                            // AnajakVPN: red = off, amber = connecting, green = on (red on hover: disconnect)
+        const bool lit = hover_ && !down && !dis;
+        if (mode_ == Off) { c1 = QColor(239, 68, 68); c2 = QColor(255, 107, 107); }
+        else if (mode_ == Busy) { c1 = QColor(245, 158, 11); c2 = QColor(255, 213, 74); }
+        else if (!hover_) { c1 = QColor(68, 226, 134); c2 = QColor(47, 203, 111); }
+        if (lit && mode_ != On) { c1 = c1.lighter(108); c2 = c2.lighter(108); }
+    } else
     if (mode_ == Busy) { c1.setAlphaF(0.88); c2.setAlphaF(0.88); }
     if (dis) { c1.setAlphaF(0.35); c2.setAlphaF(0.35); }
 
@@ -200,15 +223,22 @@ void ConnectButton::paintEvent(QPaintEvent*) {
     g.fillPath(shadow, QColor(0, 0, 0, pal.dark ? 70 : 38));
     QLinearGradient grad(r.topLeft(), r.bottomRight()); grad.setColorAt(0, c1); grad.setColorAt(1, c2);
     g.fillPath(path, grad);
+    if (pal.night()) {                                            // glossy: light at the upper left, a shade along the bottom
+        QLinearGradient shine(r.topLeft(), QPointF(r.left() + r.width() * .55, r.bottom())); shine.setColorAt(0, QColor(255, 255, 255, 100)); shine.setColorAt(1, QColor(255, 255, 255, 0));
+        g.fillPath(path, shine);
+        QLinearGradient shade(QPointF(0, r.top() + r.height() * .55), QPointF(0, r.bottom()));
+        shade.setColorAt(0, QColor(0, 0, 0, 0)); shade.setColorAt(1, QColor(0, 0, 0, 70));
+        g.fillPath(path, shade);
+    }
     if (hasFocus() && !dis) { QColor fc = pal.tx; fc.setAlphaF(0.55); g.setPen(QPen(fc, 1.6)); g.setBrush(Qt::NoBrush); g.drawRoundedRect(r.adjusted(-3, -3, 3, 3), rad + 3, rad + 3); }
 
     QString text = L(mode_ == On ? (hover_ ? "Disconnect" : "Connected") : mode_ == Busy ? (hover_ ? "Cancel" : "Connecting…") : "Connect");
-    QFont f = font(); f.setPointSizeF(11.5); f.setBold(true); g.setFont(f);
+    QFont f = font(); f.setPointSizeF(11.5); f.setBold(boldOk()); g.setFont(f);
     QFontMetrics fm(f);
     const int iconW = 20, gap = 10, tw = fm.horizontalAdvance(text);
     const qreal x0 = r.center().x() - (iconW + gap + tw) / 2.0;
     QPointF ic(x0 + iconW / 2.0, r.center().y());
-    QColor fg = mode_ == On ? QColor(Qt::white) : pal.onAccent(); if (dis) fg.setAlphaF(0.7);
+    QColor fg = mode_ == On || pal.night() ? QColor(Qt::white) : pal.onAccent(); if (dis) fg.setAlphaF(0.7);
     g.setPen(QPen(fg, 2.4, Qt::SolidLine, Qt::RoundCap)); g.setBrush(Qt::NoBrush);
     if (mode_ == Busy) {                                          // spinner arc
         g.drawArc(QRectF(ic.x() - 8, ic.y() - 8, 16, 16), int(-phase_ * 360 * 16), 270 * 16);
@@ -340,11 +370,11 @@ void ServerCard::paintHeader(QPainter& g) {
     g.restore();
     const int x = 64, w = std::max(10, width() - x - 90);
     const bool exp = !expLine_.isEmpty();
-    QFont f = font(); f.setPointSizeF(11.5); f.setBold(true); g.setFont(f); g.setPen(pal.tx);
+    QFont f = font(); f.setPointSizeF(11.5); f.setBold(boldOk()); g.setFont(f); g.setPen(pal.tx);
     Flags::draw(g, QRect(x, exp ? 12 : 20, w, 22), name_);
     QFont f2 = font(); f2.setPointSizeF(9); g.setFont(f2); g.setPen(pal.mut);
     g.drawText(QRect(x, exp ? 35 : 43, w, 17), Qt::AlignVCenter, L10n::t(count_ == 1 ? QString("SUB · 1 server") : QString("SUB · %1 servers").arg(count_)));
-    if (exp) { f2.setBold(true); g.setFont(f2); g.setPen(expired_ ? kBad : pal.mut); g.drawText(QRect(x, 53, w, 17), Qt::AlignVCenter, QFontMetrics(f2).elidedText(L10n::t(expLine_), Qt::ElideRight, w)); }
+    if (exp) { f2.setBold(boldOk()); g.setFont(f2); g.setPen(expired_ ? kBad : pal.mut); g.drawText(QRect(x, 53, w, 17), Qt::AlignVCenter, QFontMetrics(f2).elidedText(L10n::t(expLine_), Qt::ElideRight, w)); }
     QRect ur = updateRect();
     if (hover_ == 0) { QColor hb = pal.a; hb.setAlphaF(0.18); g.setPen(Qt::NoPen); g.setBrush(hb); g.drawEllipse(ur.adjusted(3, 3, -3, -3)); }
     drawRefresh(g, QRectF(ur).center(), spin_, pal.a);
@@ -386,7 +416,7 @@ void ServerCard::hoverTo(qreal v) { hoverAnim_->stop(); hoverAnim_->setStartValu
 
 QRect ServerCard::iconRect(int i) const { return QRect(width() - 12 - 32 * (3 - i), 10, 30, 30); }
 QRect ServerCard::pingRect() const {
-    QFont f = font(); f.setPointSizeF(9); f.setBold(true);
+    QFont f = font(); f.setPointSizeF(9); f.setBold(boldOk());
     QFontMetrics fm(f);
     int left = selected_ ? 26 : 20, x = left;
     QFont tf = font(); tf.setPointSizeF(8.5); QFontMetrics tm(tf);
@@ -426,7 +456,11 @@ void ServerCard::paintEvent(QPaintEvent*) {
     if (header_) { paintHeader(g); return; }
     QRectF r = QRectF(rect()).adjusted(1, 1, -1, -1);
     QPainterPath path; path.addRoundedRect(r, 14, 14);
-    g.fillPath(path, Palette::mix(pal.card, pal.card2, hoverAmt_ * 0.55));
+    if (pal.night()) {                                           // dark glass
+        QLinearGradient gl(r.topLeft(), r.bottomRight());
+        gl.setColorAt(0, Palette::mix(QColor(16, 18, 24), QColor(30, 34, 46), hoverAmt_)); gl.setColorAt(1, Palette::mix(QColor(26, 28, 36), QColor(38, 42, 56), hoverAmt_));
+        g.fillPath(path, gl);
+    } else g.fillPath(path, Palette::mix(pal.card, pal.card2, hoverAmt_ * 0.55));
     if (selected_) {                                             // gradient wash like the phone cards
         QLinearGradient gr(r.topLeft(), r.bottomRight());
         QColor a = pal.a, b = pal.b; a.setAlphaF(pal.dark ? 0.30 : 0.20); b.setAlphaF(pal.dark ? 0.18 : 0.12);
@@ -436,11 +470,18 @@ void ServerCard::paintEvent(QPaintEvent*) {
         QLinearGradient bar(r.left(), r.top(), r.left(), r.bottom()); bar.setColorAt(0, pal.a); bar.setColorAt(1, pal.b);
         qreal bh = (r.height() - 40) * std::max(0.0, barAmt_), cy = r.center().y();
         g.setPen(Qt::NoPen); g.setBrush(bar); g.drawRoundedRect(QRectF(r.left() + 7, cy - bh / 2, 4, bh), 2, 2);
+    } else if (pal.night()) {                                    // a light edge from the upper left, a reflection along the top
+        QLinearGradient eg(r.topLeft(), r.bottomRight());
+        eg.setColorAt(0, QColor(255, 255, 255, 102)); eg.setColorAt(.35, QColor(255, 255, 255, 28)); eg.setColorAt(.65, QColor(255, 255, 255, 16)); eg.setColorAt(1, QColor(255, 255, 255, 61));
+        g.setPen(QPen(QBrush(eg), 1)); g.setBrush(Qt::NoBrush); g.drawPath(path);
+        const QPointF a(r.left() + r.width() * .08, r.top()), b(r.left() + r.width() * .92, r.top());
+        QLinearGradient tl(a, b); tl.setColorAt(0, QColor(255, 255, 255, 0)); tl.setColorAt(.5, QColor(255, 255, 255, 89)); tl.setColorAt(1, QColor(255, 255, 255, 0));
+        g.setPen(QPen(QBrush(tl), 1)); g.drawLine(a, b);
     } else {
         QColor edge = pal.tx; edge.setAlphaF(pal.dark ? 0.07 : 0.10); g.setPen(QPen(edge, 1)); g.setBrush(Qt::NoBrush); g.drawPath(path);
     }
     const int left = selected_ ? 26 : 20;
-    QFont f = font(); f.setPointSizeF(11.5); f.setBold(true); g.setFont(f);
+    QFont f = font(); f.setPointSizeF(11.5); f.setBold(boldOk()); g.setFont(f);
     g.setPen((expired_ || notice_) ? kBad : pal.tx);
     int textRight = width() - 12 - 32 * (locked_ ? 1 : 3) - 6;
     Flags::draw(g, QRect(left, 10, textRight - left, 24), name_);   // flag emoji drawn as images (Windows fonts have none)
@@ -479,7 +520,7 @@ void ServerCard::paintEvent(QPaintEvent*) {
         if (ping_ == ServerEntry::PING_FAILED) col = kBad;
         else if (ping_ >= 0) col = ping_ < 400 ? kOk : ping_ < 1000 ? kWarn : kBad;
         if (hover_ == 3) { QColor hb = col; hb.setAlphaF(0.16); g.setPen(Qt::NoPen); g.setBrush(hb); g.drawRoundedRect(pr, 10, 10); }
-        QFont pf = font(); pf.setPointSizeF(9); pf.setBold(true); g.setFont(pf); g.setPen(col);
+        QFont pf = font(); pf.setPointSizeF(9); pf.setBold(boldOk()); g.setFont(pf); g.setPen(col);
         if (ping_ == ServerEntry::PING_TESTING) drawSpinner(g, QRectF(pr).center(), 6.5, pal.a, 2.0);
         else if (popAmt_ >= 1.0 && popAnim_->state() != QAbstractAnimation::Running) g.drawText(pr, Qt::AlignCenter, pingText());
         else {                                                  // the new value grows and fades in with a small overshoot
@@ -715,7 +756,7 @@ void FolderChip::bind(const QString& label, int count, bool on) {
 }
 void FolderChip::pop() { popAnim_->stop(); popAnim_->start(); }
 QSize FolderChip::sizeHint() const {
-    QFont f = font(); f.setPointSizeF(10); f.setBold(true);
+    QFont f = font(); f.setPointSizeF(10); f.setBold(boldOk());
     QFontMetrics fm(f); QFont cf = font(); cf.setPointSizeF(9); QFontMetrics cm(cf);
     int lw = std::min(150, fm.horizontalAdvance(label_));
     return QSize(12 + 15 + 7 + lw + 6 + cm.horizontalAdvance(QString::number(count_)) + 13 + 12, 34 + 10);     // + room for the glow
@@ -748,7 +789,7 @@ void FolderChip::paintEvent(QPaintEvent*) {
     else {                                                           // folder
         QPainterPath fp; fp.moveTo(x, cy - 5); fp.lineTo(x + 5.5, cy - 5); fp.lineTo(x + 7.5, cy - 3); fp.lineTo(x + 15, cy - 3); fp.lineTo(x + 15, cy + 6.5); fp.lineTo(x, cy + 6.5); fp.closeSubpath(); g.drawPath(fp);
     }
-    QFont f = font(); f.setPointSizeF(10); f.setBold(true); g.setFont(f); g.setPen(fg);
+    QFont f = font(); f.setPointSizeF(10); f.setBold(boldOk()); g.setFont(f); g.setPen(fg);
     QFontMetrics fm(f);
     x += 15 + 7;
     int labW = std::min(150, Flags::width(label_, f));
@@ -779,7 +820,7 @@ void SpinButton::paintEvent(QPaintEvent*) {
     QColor bg = p.a; bg.setAlphaF(isDown() ? 0.28 : underMouse() ? 0.22 : 0.14);
     g.setPen(Qt::NoPen); g.setBrush(bg); g.drawRoundedRect(rect(), height() / 2.0, height() / 2.0);
     drawRefresh(g, QPointF(22, height() / 2.0), angle_, p.a);
-    QFont f = font(); f.setPointSizeF(9.5); f.setBold(true); g.setFont(f); g.setPen(p.a);
+    QFont f = font(); f.setPointSizeF(9.5); f.setBold(boldOk()); g.setFont(f); g.setPen(p.a);
     g.drawText(rect().adjusted(38, 0, -6, 0), Qt::AlignVCenter, L(busy_ ? "Updating…" : "Update"));
 }
 
@@ -798,7 +839,7 @@ void HwidCard::paintEvent(QPaintEvent*) {
     const Palette& p = Themes::instance().current();
     QColor bg = p.a; bg.setAlphaF(underMouse() ? 0.16 : 0.09);
     g.setPen(Qt::NoPen); g.setBrush(bg); g.drawRoundedRect(rect(), 12, 12);
-    QFont f = font(); f.setPointSizeF(8); f.setBold(true); g.setFont(f); g.setPen(p.mut);
+    QFont f = font(); f.setPointSizeF(8); f.setBold(boldOk()); g.setFont(f); g.setPen(p.mut);
     g.drawText(QRect(12, 6, width() - 48, 16), Qt::AlignVCenter, copied_ ? L("HWID copied") : QString("HWID"));
     QFont mono = QFontDatabase::systemFont(QFontDatabase::FixedFont); mono.setPointSizeF(8.5); g.setPen(p.tx);
     for (qreal s = 8.5; s >= 6.5; s -= 0.5) { mono.setPointSizeF(s); if (QFontMetrics(mono).horizontalAdvance(id_) <= width() - 44) break; }
@@ -820,7 +861,7 @@ void LangRow::paintEvent(QPaintEvent*) {
     g.setPen(Qt::NoPen); g.setBrush(bg); g.drawRoundedRect(rect(), 12, 12);
     static const QPixmap kh(":/flags/kh.png"), gb(":/flags/gb.png");
     g.drawPixmap(QRect(14, (height() - 20) / 2, 28, 20), km_ ? kh : gb);
-    QFont f = font(); f.setPointSizeF(10.5); f.setBold(true); g.setFont(f); g.setPen(p.tx);
+    QFont f = font(); f.setPointSizeF(10.5); f.setBold(boldOk()); g.setFont(f); g.setPen(p.tx);
     g.drawText(QRect(54, 0, width() - 90, height()), Qt::AlignVCenter, km_ ? QString::fromUtf8("ខ្មែរ") : QString("English"));
     if (picked) {                                                 // check dot
         const QPointF c(width() - 24, height() / 2.0);

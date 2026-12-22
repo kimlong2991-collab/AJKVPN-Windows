@@ -11,6 +11,7 @@
 #include <QStackedWidget>
 #include <QSystemTrayIcon>
 
+class HolidayPane;
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
@@ -29,6 +30,7 @@ private:
     QLineEdit* search_;
     ConnectButton* power_;
     LogoWidget* logo_;
+    HolidayPane* pane_ = nullptr;
     SpinButton* subUpdate_;
     QString folderSub_, toggled_;
     Toast* toast_;
@@ -72,6 +74,7 @@ private:
     void importClipboard(bool fromBanner = false);
     void importText(const QString& text);
     void applyTheme();
+    void paintStatus();
     void retranslate();
     void testAllPings();
     QTimer* testSpin_ = nullptr;

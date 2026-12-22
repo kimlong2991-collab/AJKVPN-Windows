@@ -1,7 +1,7 @@
 ; Inno Setup script. Expects the deployed app folder in ..\dist\AJKVPN<Sfx> (scripts\build-windows.ps1 calls ISCC with:
-;   /DMyAppVersion=1.3.9 /DSfx=-win10   (or -win8, or empty for a plain build)
+;   /DMyAppVersion=1.3.10 /DSfx=-win10   (or -win8, or empty for a plain build)
 #ifndef MyAppVersion
-  #define MyAppVersion "1.3.9"
+  #define MyAppVersion "1.3.10"
 #endif
 #ifndef Sfx
   #define Sfx ""

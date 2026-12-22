@@ -22,6 +22,7 @@ QColor c(unsigned rgb, double a = 1) { QColor q(int(rgb >> 16 & 255), int(rgb >>
 const unsigned kLights[] = {0xFF5A6E, 0xFFD36B, 0x58C79A, 0x7CC8F2};
 const unsigned kFlags[] = {0x1F4FA8, 0xD8323C, 0xF3A81C, 0x2E9A6B};
 const unsigned kBurst[] = {0xFFD36B, 0xFF7AB8, 0x7CC8F2, 0x9BE07A, 0xFF9A5A, 0xB79CFF};
+const unsigned kPaper[] = {0xFF8A5C, 0x4FD2E8, 0xFFC857, 0xF07CB0};
 const unsigned kGold = 0xF3BE55, kSnow = 0xDCEBF0;
 
 void fill(QPainter& g, const QColor& q) { g.setPen(Qt::NoPen); g.setBrush(q); }
@@ -162,6 +163,74 @@ void lotus(QPainter& g, double x, double y, double k) {
     }
     g.restore();
 }
+
+// ---------------------------------------------------------------- Water Festival
+// Round paper lantern of the garland.
+void paper(QPainter& g, const QColor& q) {
+    fill(g, q); oval(g, 0, 6.5, 5, 5.6);
+    fill(g, c(0xFFFFFF, .4)); oval(g, -1.4, 5, 1.4, 2.6);
+    fill(g, c(0xFFD98A)); box(g, -2.2, .2, 2.2, 1.6, .6); box(g, -2.2, 11.4, 2.2, 12.8, .6);
+}
+
+// One roof of the Royal Palace: steep, in layers, with turned-up golden ends.
+void gable(QPainter& g, double x, double y, double half, double ht) {
+    QPainterPath a; a.moveTo(x - half - 5, y); a.quadTo(x - half * .42, y - ht * .28, x, y - ht); a.quadTo(x + half * .42, y - ht * .28, x + half + 5, y); shape(g, c(0xC9791F), a);
+    QPainterPath b; b.moveTo(x - half * .66, y - 1); b.quadTo(x - half * .28, y - ht * .3, x, y - ht * .84); b.quadTo(x + half * .28, y - ht * .3, x + half * .66, y - 1); shape(g, c(0xE9A93A), b);
+    QPainterPath d; d.moveTo(x - half * .4, y - 1); d.quadTo(x - half * .16, y - ht * .26, x, y - ht * .6); d.quadTo(x + half * .16, y - ht * .26, x + half * .4, y - 1); shape(g, c(0x1F6B57), d);
+    QPainterPath e; e.moveTo(x - half - 8, y - 6); e.quadTo(x - half - 5, y, x - half - 1, y - 1); e.quadTo(x - half * .4, y - ht * .3, x, y - ht);
+    e.quadTo(x + half * .4, y - ht * .3, x + half + 1, y - 1); e.quadTo(x + half + 5, y, x + half + 8, y - 6);
+    e.moveTo(x, y - ht); e.quadTo(x + 1, y - ht - 4, x - 2, y - ht - 7);
+    pen(g, c(0xFFDE8C), 1.2); g.drawPath(e);
+}
+
+// Golden spire: rings that get smaller, then a needle.
+void spire(QPainter& g, double x, double y, double half, double ht) {
+    fill(g, c(0xE9A93A));
+    for (int i = 0; i < 5; i++) { const double k = 1 - i * .19; box(g, x - half * k, y - ht * .09 * (i + 1), x + half * k, y - ht * .09 * i, 1); }
+    QPainterPath p; p.moveTo(x - half * .24, y - ht * .44); p.quadTo(x - .8, y - ht * .6, x, y - ht); p.quadTo(x + .8, y - ht * .6, x + half * .24, y - ht * .44);
+    shape(g, c(0xFFD36B), p);
+}
+
+void hall(QPainter& g, double x, double base, double half, double ht, int doors) {
+    fill(g, c(0xF7DFA8)); box(g, x - half, base - ht, x + half, base);
+    fill(g, c(0xD9A85A)); box(g, x - half - 3, base - 3, x + half + 3, base + 1); box(g, x - half - 2, base - ht, x + half + 2, base - ht + 2);
+    const double step = half * 2 / doors;
+    for (int i = 0; i < doors; i++) {
+        fill(g, c(0xFF9E3D)); box(g, x - half + step * (i + .24), base - ht * .68, x - half + step * (i + .76), base - 3, 2);
+        fill(g, c(0xFFE9A8)); box(g, x - half + step * (i + .38), base - ht * .5, x - half + step * (i + .62), base - 3, 1);
+    }
+}
+
+void sideHall(QPainter& g, double x) { hall(g, x, 142, 36, 17, 6); gable(g, x, 126, 38, 22); gable(g, x, 116, 22, 17); spire(g, x, 101, 4.5, 26); }
+
+void nightPalm(QPainter& g, double x, double y, double ht) {
+    QPainterPath t; t.moveTo(x, y); t.quadTo(x + 3, y - ht * .5, x, y - ht);
+    pen(g, c(0x0B2A3C), 2.6); g.drawPath(t);
+    const double leaf = ht * .34;
+    for (int i = 0; i < 11; i++) {
+        const double a = -kPi * (1.15 - i / 10.0 * 1.3), ca = std::cos(a), sa = std::sin(a), ex = x + ca * leaf, ey = y - ht + sa * leaf;
+        QPainterPath p; p.moveTo(x, y - ht); p.lineTo(ex + sa * 4, ey - ca * 4); p.lineTo(ex + ca * 4, ey + sa * 4); p.lineTo(ex - sa * 4, ey + ca * 4);
+        shape(g, c(i % 2 == 0 ? 0x14505A : 0x0F3F4C), p);
+    }
+}
+
+// A long racing boat with its crew, 170 x 34, heading right; back = the paddles are at the end of the stroke.
+void boat(QPainter& g, bool back) {
+    const double lean = back ? -1.6 : 3.4;
+    for (int i = 0; i < 13; i++) {
+        const double x = 24 + i * 9.2;
+        pen(g, c(0xE9C07A), 1.3); line(g, x + lean * .6, 15, x + lean * 2 + 1, 29);
+        pen(g, c(i % 2 == 0 ? 0xE23B3B : 0xFFFFFF), 4); line(g, x, 21, x + lean, 14);
+        fill(g, c(0xB9794A)); dot(g, x + lean * 1.3, 9.6, 2.5);
+        fill(g, c(0xFFD36B)); box(g, x + lean * 1.3 - 2.5, 7, x + lean * 1.3 + 2.5, 8.6, .6);
+    }
+    QPainterPath p; p.moveTo(3, 9); p.quadTo(12, 21, 30, 21); p.lineTo(142, 21); p.quadTo(158, 20, 167, 6); p.quadTo(163, 28, 140, 28.5); p.lineTo(28, 28.5); p.quadTo(8, 27, 3, 9);
+    shape(g, c(0x8E1F1F), p);
+    QPainterPath e; e.moveTo(5, 13); e.quadTo(14, 23, 30, 23.4); e.lineTo(141, 23.4); e.quadTo(157, 22, 165, 11);
+    pen(g, c(0xFFCB62), 1.4); g.drawPath(e);
+    fill(g, c(0xFFFFFF)); dot(g, 157, 20, 1.9); fill(g, c(0x1A1A1A)); dot(g, 157.5, 20, 1);      // the eye every boat has
+    fill(g, c(0xFFCB62)); for (int i = 0; i < 9; i++) dot(g, 36 + i * 12, 26, .9);
+}
 }  // namespace
 
 // ================================================================== HolidayArt
@@ -170,6 +239,8 @@ HolidayArt::Kind HolidayArt::kindOf(const QString& id) {
     if (id == "newyear") return NewYear;
     if (id == "chinese") return Chinese;
     if (id == "khmer") return Khmer;
+    if (id == "waterfest") return Water;
+    if (id == "anajak") return Night;
     return None;
 }
 
@@ -190,12 +261,14 @@ void HolidayArt::prepare(int w, int h, int ground, double scale, double dpr) {
     scale_ = scale; dpr_ = dpr; w_ = w / scale; h_ = h / scale; ground_ = ground / scale;
     makeSprites();
     still_ = canvas(w_, h_, [this](QPainter& g) {
+        if (kind_ == Night) { fill(g, c(0x050507)); g.drawRect(QRectF(0, 0, w_, h_)); return; }
         sky(g);
         g.save(); g.translate(0, ground_ - kSceneH);
         if (kind_ == Christmas) christmas(g);
         if (kind_ == NewYear) city(g);
         if (kind_ == Chinese) pagodas(g);
         if (kind_ == Khmer) angkor(g);
+        if (kind_ == Water) palace(g);
         g.restore();
         garland(g);
     });
@@ -203,17 +276,23 @@ void HolidayArt::prepare(int w, int h, int ground, double scale, double dpr) {
 }
 
 void HolidayArt::sky(QPainter& g) const {
-    static const unsigned tones[4][3] = {{0x071521, 0x0E2A3A, 0x1D4759}, {0x070818, 0x12143A, 0x3A2560}, {0x2A060C, 0x4A0C15, 0x7D1A1C}, {0xFFF3D2, 0xFFEBC2, 0xFFD79A}};
+    static const unsigned tones[5][3] = {{0x071521, 0x0E2A3A, 0x1D4759}, {0x070818, 0x12143A, 0x3A2560}, {0x2A060C, 0x4A0C15, 0x7D1A1C}, {0xFFF3D2, 0xFFEBC2, 0xFFD79A}, {0x04101F, 0x08274A, 0x1B5A86}};
     const unsigned* t = tones[kind_ - Christmas];
     QLinearGradient gr(QPointF(0, 0), QPointF(0, ground_));
     gr.setColorAt(0, c(t[0])); gr.setColorAt(.5, c(t[1])); gr.setColorAt(1, c(t[2]));
     g.setPen(Qt::NoPen); g.setBrush(gr); g.drawRect(QRectF(0, 0, w_, h_));
-    if (kind_ == Christmas || kind_ == NewYear)
+    if (kind_ == Christmas || kind_ == NewYear || kind_ == Water)
         for (int i = 0; i < int(w_ / 8); i++) { fill(g, c(0xFFFFFF, .25 + rnd(i, 3) * .5)); dot(g, rnd(i, 1) * w_, rnd(i, 2) * std::max(80.0, ground_ - 120), .5 + rnd(i, 4) * .7); }
     if (kind_ == Christmas) {
         const double x = w_ * .84, y = ground_ - 226;
         disc(g, x, y, 66, {{0.0, c(0xFBEFC6, .3)}, {1.0, c(0xFBEFC6, 0)}});
         fill(g, c(0xFBEFC6)); dot(g, x, y, 21);
+    }
+    if (kind_ == Water) {                               // the festival is always at full moon
+        const double x = w_ * .82, y = std::max(52.0, ground_ - 256);
+        disc(g, x, y, 84, {{0.0, c(0xFFF3CF, .4)}, {1.0, c(0xFFF3CF, 0)}});
+        fill(g, c(0xFFF3CF)); dot(g, x, y, 27);
+        fill(g, c(0xB99B5A, .13)); dot(g, x - 8, y - 6, 6); dot(g, x + 9, y + 6, 8); dot(g, x - 4, y + 12, 4);
     }
 }
 
@@ -329,11 +408,42 @@ void HolidayArt::angkor(QPainter& g) const {
     for (int i = 0; i * 62 < w_; i++) lotus(g, i * 62 + 14 + rnd(i, 31) * 34, 176 + rnd(i, 32) * 22, .6 + rnd(i, 33) * .5);
 }
 
+void HolidayArt::palace(QPainter& g) const {
+    const double mid = (w_ - 400) / 2;                  // the 400 wide picture of the phone, once in the middle
+    land(g, c(0x0E3355), 122, 7, 80);
+    disc(g, w_ / 2, 128, 124, {{0.0, c(0xFFB648, .4)}, {1.0, c(0xFFB648, 0)}});
+    g.save(); g.translate(mid, 0);
+    for (int i = 0; 82 - (i + 1) * 118 > -mid - 40; i++) { sideHall(g, 82 - (i + 1) * 118); sideHall(g, 318 + (i + 1) * 118); }     // a wide window: more halls
+    sideHall(g, 82); sideHall(g, 318);
+    hall(g, 200, 142, 62, 24, 9); gable(g, 200, 119, 66, 28); gable(g, 200, 106, 46, 25); gable(g, 200, 92, 28, 21); spire(g, 200, 76, 9, 60);
+    g.restore();
+    fill(g, c(0xF2C871)); box(g, 0, 140, w_, 150);      // the long wall
+    fill(g, c(0xB9702F)); box(g, 0, 139, w_, 141);
+    fill(g, c(0xFFE9A8)); for (double x = 4; x < w_; x += 13) box(g, x, 143, x + 5, 150, 2);
+    g.save(); g.translate(mid, 0);
+    for (int i = 0; 23 - i * 118 > -mid - 40; i++) for (int d = 0; d < 2; d++) {
+        const double x = d ? 377 + i * 118 : 23 - i * 118;
+        nightPalm(g, x - 11, 150, 52 + rnd(i, 41 + d) * 14); nightPalm(g, x + 13, 150, 62 + rnd(i, 43 + d) * 12);
+    }
+    g.restore();
+    fill(g, c(0x1A3E5C)); box(g, 0, 149, w_, 155);      // quay, then the river
+    QLinearGradient wt(QPointF(0, 155), QPointF(0, kSceneH)); wt.setColorAt(0, c(0x10507C)); wt.setColorAt(1, c(0x0A3558));
+    g.setPen(Qt::NoPen); g.setBrush(wt); g.drawRect(QRectF(0, 155, w_, kSceneH - 155 + 2));
+    for (int i = 0; i < int(w_ / 8.7); i++) {           // the palace lights in the water
+        const double x = i * 8.7 + rnd(i, 4) * 8, y = 158 + rnd(i, 5) * 44, near = std::max(0.0, 1 - std::abs(x - w_ / 2) / 220);
+        fill(g, c(0xFFC45A, .12 + (.08 + near * .34) * rnd(i, 3))); box(g, x, y, x + 6 + rnd(i, 6) * 16, y + 1.4, .7);
+    }
+    for (double x = 4; x < w_; x += 22) {               // lamps
+        pen(g, c(0x0B2239), 1); line(g, x, 154, x, 145);
+        fill(g, c(0xFFD983, .33)); dot(g, x, 144, 4); fill(g, c(0xFFF0C2)); dot(g, x, 144, 1.5);
+    }
+}
+
 int HolidayArt::swags() const { return std::max(3, int(std::lround(w_ / 92))); }
 static double ropeY(double q) { return 34 * q * (1 - q); }
 
 void HolidayArt::garland(QPainter& g) const {
-    static const unsigned ropes[] = {0x3F7A66, 0x6A5FA8, 0xD9A441, 0xB9803A};
+    static const unsigned ropes[] = {0x3F7A66, 0x6A5FA8, 0xD9A441, 0xB9803A, 0x2F6E9C};
     const int n = swags(); const double seg = w_ / n;
     QPainterPath rope; rope.moveTo(0, 0);
     for (int i = 0; i < n; i++) rope.quadTo((i + .5) * seg, 17, (i + 1) * seg, 0);
@@ -345,13 +455,15 @@ void HolidayArt::garland(QPainter& g) const {
         if (kind_ == NewYear) { if (i % 3 == 1) star(g, 0, 7, 6, c(0xFFD36B)); else { fill(g, c(0xFFE6A6)); dot(g, 0, 4, 2.6); } }
         if (kind_ == Chinese) { if (i % 3 == 1) lantern(g, 0, 7, .5); else { fill(g, c(kGold)); dot(g, 0, 2.5, 1.9); } }
         if (kind_ == Khmer) { QPainterPath p; p.moveTo(-7, -.6); p.lineTo(7, -.6); p.lineTo(0, 11); shape(g, c(kFlags[i % 4]), p); }
+        if (kind_ == Water) { if (i % 3 == 1) { fill(g, c(0xFFE6A6)); dot(g, 0, 3, 2.2); } else paper(g, c(kPaper[i % 4])); }
         g.restore();
     }
 }
 
 // ---------------------------------------------------------------- moving things
 void HolidayArt::makeSprites() {
-    sprites_.clear();
+    sprites_.clear(); boats_.clear();
+    if (kind_ == Water) for (int i = 0; i < 2; i++) boats_.push_back(canvas(170, 34, [i](QPainter& g) { boat(g, i == 1); }));
     auto add = [this](const std::function<void(QPainter&)>& paint) {
         sprites_.push_back(canvas(24, 24, [&](QPainter& g) { g.translate(12, 12); paint(g); }));
     };
@@ -397,6 +509,8 @@ void HolidayArt::moving(QPainter* g, QRegion* area, double t) const {
     if (kind_ == NewYear) { fireworks(g, area, t); confetti(g, area, t); }
     if (kind_ == Chinese) { lanterns(g, area, t); fall(g, area, t, std::min(30, int(w_ / 26))); }
     if (kind_ == Khmer) fall(g, area, t, std::min(44, int(w_ / 17)));
+    if (kind_ == Water) { fireworks(g, area, t); river(g, area, t); }
+    if (kind_ == Night) stars(g, area, t);
     twinkle(g, area, t);
     if (g) g->restore();
 }
@@ -436,15 +550,16 @@ void HolidayArt::lanterns(QPainter* g, QRegion* area, double t) const {
 }
 
 void HolidayArt::fireworks(QPainter* g, QRegion* area, double t) const {
-    for (int slot = 0; slot < 5; slot++) {
+    const bool water = kind_ == Water;
+    for (int slot = 0; slot < (water ? 3 : 5); slot++) {
         const double q = t / (3.4 + slot * .37) + slot * .27, k = q - std::floor(q);
         const int shot = int(std::floor(q)) * 7 + slot;
         const double x = w_ * (.08 + .84 * rnd(shot, 1));
         // three of five in the open sky right above the city, the rest higher up (seen between the cards)
-        const double y = slot % 2 == 0 ? ground_ - 165 - 70 * rnd(shot, 2) : ground_ * (.14 + .4 * rnd(shot, 2));
+        const double y = slot % 2 == 0 ? ground_ - (water ? 205 : 165) - 70 * rnd(shot, 2) : ground_ * (.14 + .4 * rnd(shot, 2));
         const QColor col = c(kBurst[int(rnd(shot, 3) * 6)]);
         if (k < .28) {                                  // rocket
-            const double e = k / .28, from = ground_ - 34, ry = from + (y - from) * (1 - (1 - e) * (1 - e)), len = 16 * (1 - e) + 3;
+            const double e = k / .28, from = ground_ - (water ? 64 : 34), ry = from + (y - from) * (1 - (1 - e) * (1 - e)), len = 16 * (1 - e) + 3;
             if (area) mark(area, x, ry + len / 2, len / 2 + 2);
             if (g) { pen(*g, c(0xFFE6A6, .75 * (1 - e * .5)), 1.6); line(*g, x, ry, x, ry + len); }
             continue;
@@ -477,14 +592,68 @@ void HolidayArt::confetti(QPainter* g, QRegion* area, double t) const {
 
 // The bulbs of the garland glow one after the other.
 void HolidayArt::twinkle(QPainter* g, QRegion* area, double t) const {
-    if (kind_ != Christmas && kind_ != NewYear) return;
+    if (kind_ != Christmas && kind_ != NewYear && kind_ != Water) return;
     const int n = swags(); const double seg = w_ / n;
     if (area) *area += QRect(0, 0, int(std::ceil(w_ * scale_)), int(std::ceil(26 * scale_)));
     if (!g) return;
     for (int i = 0; i < n * 3; i++) {
         const double q = (i % 3 + .5) / 3, a = .5 + .5 * std::sin(t * 2 + i * 1.9);
-        fill(*g, c(kind_ == Christmas ? kLights[i % 4] : 0xFFD36B, .34 * a)); dot(*g, (i / 3 + q) * seg, ropeY(q) + 6, 9);
+        fill(*g, c(kind_ == Christmas ? kLights[i % 4] : kind_ == Water && i % 3 != 1 ? kPaper[i % 4] : 0xFFD36B, .34 * a)); dot(*g, (i / 3 + q) * seg, ropeY(q) + 6, 9);
     }
+}
+
+// Water Festival: lotus floats with a candle drift to the left, two crews race to the right.
+void HolidayArt::river(QPainter* g, QRegion* area, double t) const {
+    const double top = ground_ - kSceneH;
+    const int n = std::max(7, int(w_ / 52));
+    for (int i = 0; i < n; i++) {
+        const double z = rnd(i, 11), k = .55 + z * .5;
+        const double x = w_ + 20 - wrap(rnd(i, 12) * (w_ + 40) + t * (5 + z * 5), w_ + 40), y = top + 163 + z * 36 + std::sin(t * 1.3 + i) * 1.1;
+        if (area) mark(area, x, y - 4 * k, 13 * k);
+        if (!g) continue;
+        fill(*g, c(0xFFB648, .2 + .07 * std::sin(t * 6 + i * 2))); dot(*g, x, y - 5 * k, 11 * k);
+        fill(*g, c(0xFFC45A, .35)); box(*g, x - 5 * k, y + 5 * k, x + 5 * k, y + 6.4 * k, .6);
+        for (int q = -2; q < 3; q++) { g->save(); g->translate(x, y + 3 * k); g->rotate(q * 34); fill(*g, c(q % 2 == 0 ? 0xF394B7 : 0xE9729F)); oval(*g, 0, -5 * k, 2.4 * k, 5.4 * k); g->restore(); }
+        fill(*g, c(0xFFF0C2)); oval(*g, x, y - 8.5 * k, 1.3 * k, (2.6 + .5 * std::sin(t * 9 + i)) * k);
+    }
+    for (int i = 0; i < 2 && boats_.size() == 2; i++) {
+        const double span = w_ + 260, x = wrap(t * (i == 0 ? 26 : 30) + i * span * .46 + w_ * .25, span) - 200 + std::sin(t * 2.6 + i) * 3;
+        const double y = top + (i == 0 ? 146 : 171) + std::sin(t * 2.2 + i * 2) * .9;
+        if (area) *area += QRect(int(std::floor((x - 2) * scale_)) - 2, int(std::floor(y * scale_)) - 2, int(std::ceil(176 * scale_)) + 4, int(std::ceil(36 * scale_)) + 4);
+        if (!g) continue;
+        fill(*g, c(0xFFFFFF, .27)); oval(*g, x + 82, y + 28.5, 74, 1.6); fill(*g, c(0xFFFFFF, .4)); oval(*g, x + 158, y + 27.5, 9, 1.5);
+        const QPixmap& pm = boats_[std::sin(t * 5.2 + i * 1.3) > 0 ? 1 : 0];
+        g->drawPixmap(QRectF(x, y, 170, 34), pm, QRectF(0, 0, 170 * scale_ * dpr_, 34 * scale_ * dpr_));
+    }
+}
+
+// AnajakVPN theme
+void HolidayArt::advance(double t, int mood) {
+    const double dt = std::min(.1, std::max(0.0, t - last_));
+    last_ = t;
+    travel_ += dt * (mood == 1 ? 6.0 : mood == 2 ? 1.6 : 1.0);
+}
+
+void HolidayArt::stars(QPainter* g, QRegion* area, double t) const {
+    const int n = std::min(130, std::max(60, int(w_ * ground_ / 4500)));
+    for (int i = 0; i < n; i++) {
+        const double x = rnd(i, 1) * w_, y = ground_ - wrap(rnd(i, 2) * ground_ + travel_ * (2 + rnd(i, 5) * 9), ground_), r = .4 + rnd(i, 4) * 1.2;
+        if (area) mark(area, x, y, r);
+        if (g) { fill(*g, c(0xFFFFFF, .25 + .45 * std::abs(std::sin(t * 1.2 + rnd(i, 3) * 6.28)))); dot(*g, x, y, r); }
+    }
+}
+
+void HolidayArt::nightPreview(QPainter& g, double w, double h) {
+    fill(g, c(0x050507)); g.drawRect(QRectF(0, 0, w, h));
+    for (int i = 0; i < 26; i++) { fill(g, c(0xFFFFFF, .3 + rnd(i, 3) * .4)); dot(g, rnd(i, 1) * w, rnd(i, 2) * h, .4 + rnd(i, 4) * .6); }
+    pen(g, c(0xFFFFFF, .22), 1); g.setBrush(c(0x15171E));
+    for (int i = 0; i < 2; i++) g.drawRoundedRect(QRectF(w * .08, h * (.12 + i * .26), w * .84, h * .21), 4, 4);
+    g.drawRoundedRect(QRectF(-3, h * .7, w + 6, h * .5), 9, 9);
+    const double x = w * .84, y = h * .855, q = h * .1;
+    QLinearGradient gr(QPointF(x - q, y - q), QPointF(x + q, y + q)); gr.setColorAt(0, c(0xFF8A8A)); gr.setColorAt(1, c(0xEF4444));
+    g.setPen(Qt::NoPen); g.setBrush(gr); dot(g, x, y, q);
+    fill(g, c(0xFFD600)); box(g, w * .08, h * .8, w * .42, h * .845, 1.5);
+    fill(g, c(0xFFFFFF, .4)); box(g, w * .08, h * .885, w * .3, h * .915, 1);
 }
 
 // ================================================================== HolidayPane
@@ -509,6 +678,7 @@ void HolidayPane::tick() {
     const int ms = window()->isActiveWindow() ? 33 : 100; // another program is in front: 10 frames a second are enough
     if (timer_.interval() != ms) timer_.setInterval(ms);
     t_ = clock_.elapsed() / 1000.0;
+    art_.advance(t_, mood_);
     QRegion now;
     art_.moving(nullptr, &now, t_);
     QRegion dirty = now + last_;                         // where things are, and where they were
@@ -523,7 +693,7 @@ void HolidayPane::paintEvent(QPaintEvent* e) {
     if (art_.kind() == HolidayArt::None) { g.fillRect(e->rect(), p.bg); return; }
     if (stale_) { art_.prepare(width(), height(), height() - footer_, 1.3, devicePixelRatioF()); stale_ = false; }
     g.drawPixmap(0, 0, art_.still());
-    if (moving_) art_.moving(&g, nullptr, t_);
+    if (moving_ || art_.kind() == HolidayArt::Night || art_.kind() == HolidayArt::Water) art_.moving(&g, nullptr, t_);   // these two are not complete without it: standing still
 }
 
 void HolidayPane::resizeEvent(QResizeEvent* e) { QWidget::resizeEvent(e); stale_ = true; last_ = QRegion(); }

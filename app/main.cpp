@@ -5,6 +5,7 @@
 #include "vpncontroller.h"
 #include "../core/ajk.h"
 #include <QApplication>
+#include <QFontDatabase>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QSysInfo>
@@ -33,7 +34,7 @@ static void allowTaskbarMessages() {
 
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
-    app.setApplicationName("AJKVPN"); app.setOrganizationName("AJKVPN"); app.setApplicationVersion("1.3.9");
+    app.setApplicationName("AJKVPN"); app.setOrganizationName("AJKVPN"); app.setApplicationVersion("1.3.10");
     app.setQuitOnLastWindowClosed(false);
     QFont f = app.font(); f.setPointSizeF(10); app.setFont(f);
 
@@ -60,6 +61,7 @@ int main(int argc, char** argv) {
     }
     if (Store::instance().settings.tunMode) TunSession::cleanupStale();   // routes / engine left by a crashed run
     ajk::setDevice(Store::instance().deviceUuid.toStdString(), QSysInfo::machineHostName().toStdString());
+    QFontDatabase::addApplicationFont(":/fonts/anajak.ttf");       // Dangrek (SIL Open Font License): used by the AnajakVPN theme only
     Themes::instance();
 
 #ifdef Q_OS_WIN

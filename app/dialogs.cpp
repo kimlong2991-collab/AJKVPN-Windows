@@ -431,22 +431,25 @@ protected:
         QLinearGradient gr(r.left() + 12, r.top() + 12, r.right() - 12, r.top() + 12); gr.setColorAt(0, p_.a); gr.setColorAt(1, p_.b);
         g.setPen(Qt::NoPen); g.setBrush(gr); g.drawRoundedRect(QRectF(r.left() + 12, r.top() + 12, r.width() - 24, 20), 8, 8);
         g.setBrush(p_.card); g.drawRoundedRect(QRectF(r.left() + 12, r.top() + 38, r.width() - 24, 12), 6, 6);
-        g.setPen(p_.tx); QFont f = font(); f.setPointSizeF(8.5); f.setBold(true); g.setFont(f);
+        g.setPen(p_.tx); QFont f = font(); f.setPointSizeF(8.5); f.setBold(boldOk()); g.setFont(f);
         g.drawText(QRectF(r.left() + 12, r.bottom() - 22, r.width() - 24, 18), Qt::AlignLeft | Qt::AlignVCenter, L10n::theme(p_.name) + (sel_ ? "  ✓" : ""));
     }
 private:
     Palette p_; bool sel_;
 };
 
-// Holiday theme: a small picture of its scene, the name under it.
+// Special / holiday theme: a small picture of its scene, the name under it.
 class SceneSwatch : public QWidget {
 public:
     SceneSwatch(const Palette& p, bool sel, QWidget* parent) : QWidget(parent), p_(p), sel_(sel) {
-        setFixedSize(132, 116); setCursor(Qt::PointingHandCursor);
-        HolidayArt art(HolidayArt::kindOf(p.id));
-        art.prepare(126, 84, 84, 0.33, devicePixelRatioF());
+        setFixedSize(112, 98); setCursor(Qt::PointingHandCursor);
+        const auto kind = HolidayArt::kindOf(p.id);
+        HolidayArt art(kind);
+        art.prepare(106, 71, 71, 0.28, devicePixelRatioF());
         pic_ = art.still();
-        QPainter g(&pic_); art.moving(&g, nullptr, 5.2);
+        QPainter g(&pic_);
+        if (kind == HolidayArt::Night) { g.setRenderHint(QPainter::Antialiasing); HolidayArt::nightPreview(g, 106, 71); }
+        else art.moving(&g, nullptr, 5.2);
     }
     std::function<void()> onClick;
 protected:
@@ -454,12 +457,12 @@ protected:
     void paintEvent(QPaintEvent*) override {
         QPainter g(this); g.setRenderHint(QPainter::Antialiasing);
         const Palette& cur = Themes::instance().current();
-        const QRectF r(3, 3, 126, 84);
+        const QRectF r(3, 3, 106, 71);
         QPainterPath clip; clip.addRoundedRect(r, 13, 13);
         g.save(); g.setClipPath(clip); g.drawPixmap(QPointF(3, 3), pic_); g.restore();
         g.setBrush(Qt::NoBrush); g.setPen(QPen(sel_ ? cur.a : QColor(128, 128, 128, 70), sel_ ? 2.5 : 1)); g.drawRoundedRect(r, 13, 13);
-        g.setPen(cur.tx); QFont f = font(); f.setPointSizeF(8.5); f.setBold(true); g.setFont(f);
-        g.drawText(QRectF(0, 90, width(), 24), Qt::AlignCenter, L10n::theme(p_.name) + (sel_ ? "  ✓" : ""));
+        g.setPen(cur.tx); QFont f = font(); f.setPointSizeF(8.5); f.setBold(boldOk()); g.setFont(f);
+        g.drawText(QRectF(0, 76, width(), 22), Qt::AlignCenter, L10n::theme(p_.name) + (sel_ ? "  ✓" : ""));
     }
 private:
     Palette p_; bool sel_; QPixmap pic_;
@@ -470,8 +473,8 @@ ThemeDialog::ThemeDialog(QWidget* parent) : QDialog(parent) {
     setWindowTitle(L10n::t("Theme")); setModal(true); setAttribute(Qt::WA_DeleteOnClose); polishDialog(this);
     auto* root = new QVBoxLayout(this); root->setContentsMargins(24, 22, 24, 20); root->setSpacing(14);
     root->addWidget(mkLabel("Theme", "h2"));
-    root->addWidget(mkLabel("Holiday themes", "muted"));
-    auto* hol = new QHBoxLayout; hol->setSpacing(12);
+    root->addWidget(mkLabel("Special themes", "muted"));
+    auto* hol = new QHBoxLayout; hol->setSpacing(9);
     for (const auto& p : Themes::instance().all()) {
         if (!p.holiday()) continue;
         auto* s = new SceneSwatch(p, p.id == Themes::instance().selectedId(), this);
@@ -491,7 +494,7 @@ ThemeDialog::ThemeDialog(QWidget* parent) : QDialog(parent) {
         auto* s = new Swatch(p, p.id == Themes::instance().selectedId(), this);
         QString id = p.id;
         s->onClick = [this, id] { Themes::instance().select(id); QTimer::singleShot(120, this, &QDialog::accept); };
-        grid->addWidget(s, i / 4, i % 4); i++;
+        grid->addWidget(s, i / 5, i % 5); i++;
     }
     root->addLayout(grid);
     auto* close = mkBtn("Close"); connect(close, &QPushButton::clicked, this, &QDialog::reject);
@@ -517,7 +520,7 @@ AboutDialog::AboutDialog(QWidget* parent) : QDialog(parent) {
     setWindowTitle(L10n::t("About")); setMinimumWidth(460); setModal(true); setAttribute(Qt::WA_DeleteOnClose); polishDialog(this);
     auto* root = new QVBoxLayout(this); root->setContentsMargins(26, 24, 26, 20); root->setSpacing(10);
     root->addWidget(mkLabel("AJKVPN for Windows", "title"));
-    root->addWidget(mkLabel("Version 1.3.9 · client for the AJK protocol (ajk:// links)", "muted"));
+    root->addWidget(mkLabel("Version 1.3.10 · client for the AJK protocol (ajk:// links)", "muted"));
     root->addWidget(mkLabel("Connects through your AJK server over WS, XHTTP, DNS or DNS2 (+ TLS, + HTTP proxy/payload), as a local SOCKS5/HTTP proxy or for the whole PC (TUN mode). Locked links (ajk://L1. / ajk://L2.) and subscription locks work like on the phone. Not audited; do not rely on it where your safety depends on it.", ""));
     root->addWidget(new HwidCard(Store::instance().deviceUuid));
     auto* docs = mkBtn("Developer docs — own subscription script, device limit, expiry, expired text, lock encryption", "ghost");

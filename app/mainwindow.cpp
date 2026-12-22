@@ -76,6 +76,7 @@ MainWindow::MainWindow() {
     connect(&st, &Store::changed, this, [this] { refresh(); });
     connect(&vpn, &VpnController::stateChanged, this, [this] {
         auto& v = VpnController::instance();
+        pane_->setMood(v.state() == VpnController::Connected ? 2 : v.state() == VpnController::Connecting ? 1 : 0);
         power_->setMode(v.state() == VpnController::Connected ? ConnectButton::On : v.state() == VpnController::Connecting ? ConnectButton::Busy : ConnectButton::Off);
         for (auto* c : grid_->live()) c->setActive(c->id() == v.activeId() && v.state() == VpnController::Connected);
         renderStatus();
@@ -90,7 +91,7 @@ MainWindow::MainWindow() {
     connect(testSpin_, &QTimer::timeout, this, [this] { testBtn_->setIcon(spinnerIcon(Themes::instance().current().a)); });
     connect(&vpn, &VpnController::batchChanged, this, [this](bool running) {
         if (running) { testSpin_->start(); testBtn_->setIcon(spinnerIcon(Themes::instance().current().a)); }
-        else { testSpin_->stop(); testBtn_->setIcon(navIcon("bolt", Themes::instance().current().a)); }
+        else { testSpin_->stop(); testBtn_->setIcon(navIcon("bolt", Themes::instance().current().navColor("bolt"))); }
     });
     connect(&vpn, &VpnController::message, this, [this](const QString& m) { showToast(m); });
     connect(&SubscriptionManager::instance(), &SubscriptionManager::updated, this, [this](const QString&, const QString& m) { refresh(); if (!m.isEmpty()) showToast(m); });
@@ -140,7 +141,7 @@ MainWindow::MainWindow() {
 
 QPushButton* MainWindow::nav(const QString& text, std::function<void()> fn, const QString& icon) {
     auto* b = new QPushButton("  " + L10n::t(text)); b->setProperty("en", text); b->setProperty("nav", true); b->setProperty("icon_name", icon); b->setIconSize(QSize(22, 22));
-    b->setIcon(navIcon(icon, Themes::instance().current().a)); b->setProperty("kind", "nav"); b->setCursor(Qt::PointingHandCursor);
+    b->setIcon(navIcon(icon, Themes::instance().current().navColor(icon))); b->setProperty("kind", "nav"); b->setCursor(Qt::PointingHandCursor);
     connect(b, &QPushButton::clicked, this, [fn] { fn(); });
     navButtons_.append(b);
     return b;
@@ -155,7 +156,7 @@ void MainWindow::buildUi() {
     auto* sv = new QVBoxLayout(side); sv->setContentsMargins(16, 22, 16, 16); sv->setSpacing(2);
     auto* brand = new QHBoxLayout; brand->setSpacing(12);
     logo_ = new LogoWidget;
-    auto* bt = new QVBoxLayout; bt->setSpacing(0); bt->addWidget(lbl("AJKVPN", "h2")); bt->addWidget(tr_(lbl("", "muted"), "AJK protocol client"));
+    auto* bt = new QVBoxLayout; bt->setSpacing(0); auto* brandName = lbl("AJKVPN", "h2"); brandName->setObjectName("brandName"); bt->addWidget(brandName); bt->addWidget(tr_(lbl("", "muted"), "AJK protocol client"));
     brand->addWidget(logo_); brand->addLayout(bt); brand->addStretch();
     sv->addLayout(brand); sv->addSpacing(18);
     sv->addWidget(nav("Servers", [this] { Store::instance().currentGroup.clear(); Store::instance().saveSoon(); rebuildChips(); refresh(true); }, "servers"));
@@ -178,7 +179,7 @@ void MainWindow::buildUi() {
 
     // ---- right column
     const int footerH = 100;
-    auto* right = new HolidayPane(footerH); auto* rv = new QVBoxLayout(right); rv->setContentsMargins(0, 0, 0, 0); rv->setSpacing(0);
+    auto* right = pane_ = new HolidayPane(footerH); auto* rv = new QVBoxLayout(right); rv->setContentsMargins(0, 0, 0, 0); rv->setSpacing(0);
     auto* head = new QWidget; auto* hh = new QHBoxLayout(head); hh->setContentsMargins(28, 22, 28, 8); hh->setSpacing(10);
     auto* tcol = new QVBoxLayout; tcol->setSpacing(0); title_ = lbl("Servers", "title"); statusLabel_ = lbl("", "muted"); tcol->addWidget(title_); tcol->addWidget(statusLabel_);
     hh->addLayout(tcol); hh->addStretch();
@@ -294,7 +295,8 @@ void MainWindow::applyTheme() {
     // the big "A" of the empty state
     emptyState_->findChild<QLabel*>("bigA")->setStyleSheet(QString("background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 %1, stop:1 %2); color: %3; font-size: 34pt; font-weight: 800; border-radius: 26px;").arg(p.a.name(), p.b.name(), p.onAccent().name()));
     for (auto* c : grid_->live()) c->update();
-    for (auto* b : navButtons_) { b->setIcon(navIcon(b->property("icon_name").toString(), p.a)); b->style()->unpolish(b); b->style()->polish(b); }
+    paintStatus();
+    for (auto* b : navButtons_) { const QString icon = b->property("icon_name").toString(); b->setIcon(navIcon(icon, p.navColor(icon))); b->style()->unpolish(b); b->style()->polish(b); }
 }
 
 void MainWindow::showEvent(QShowEvent* e) {
@@ -446,6 +448,16 @@ void MainWindow::rebuildChips() {
     });
 }
 
+// AnajakVPN theme: the status line in the colour of the button (red = off, amber = connecting, green = on).
+void MainWindow::paintStatus() {
+    QString css;
+    if (Themes::instance().current().night()) {
+        const auto s = VpnController::instance().state();
+        css = QString("color: %1;").arg(s == VpnController::Connected ? "#44e286" : s == VpnController::Connecting ? "#f59e0b" : "#ff6b6b");
+    }
+    if (statusLabel_->styleSheet() != css) statusLabel_->setStyleSheet(css);
+}
+
 void MainWindow::renderStatus() {
     auto& st = Store::instance(); auto& v = VpnController::instance();
     auto* sel = st.selected();
@@ -466,7 +478,7 @@ void MainWindow::renderStatus() {
         }
     }
     s = L10n::t(s);
-    statusLabel_->setText(s);
+    statusLabel_->setText(s); paintStatus();
     updateTrayTip();
 }
 
