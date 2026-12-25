@@ -3,6 +3,7 @@
 #include "vmess.h"
 #include "grpc.h"
 #include "vaydns.h"
+#include "smart.h"
 #include "mux.h"
 #include <chrono>
 #include <cstring>
@@ -88,6 +89,8 @@ void Tunnel::init(const std::string& secret) {
 }
 Tunnel::~Tunnel() { close(); }
 void Tunnel::close() { if (st_) st_->close(); if (s_) s_->close(); }
+void Tunnel::lowLatency() { if (st_) st_->lowLatency(); if (s_) s_->lowLatency(); }
+bool Tunnel::alive() { return st_ ? st_->alive() : !s_ || s_->alive(); }
 
 void Tunnel::wsWrite(const uint8_t* d, size_t n) {
     if (st_) { st_->write(d, n); return; }          // plain stream transports carry the bytes as they are
@@ -403,7 +406,126 @@ SockPtr Client::openWs() {
 
 Client::Client(const Profile& p) : p_(p) { p_.validate(); }
 
+// ------------------------------------------------------------------ ready connections
+// Dials with a client of its own, so the threads never touch a Client that is being destroyed.
+struct Client::Pool : std::enable_shared_from_this<Client::Pool> {
+    using Clock = std::chrono::steady_clock;
+    struct Warm { TunnelPtr t; SockPtr s; Clock::time_point at; };   // t: AJK channel without a command; s: V2RAY transport
+    Client dial;
+    const bool v2;
+    const int most;
+    std::mutex m; std::condition_variable cv;
+    std::vector<Warm> items;
+    int filling = 0, early = 0; bool on = true;
+    unsigned gen = 0;                                                // counts network changes: one dialed before the last does not count any more
+    std::atomic<int> games{0};
+    Clock::time_point lastUse = Clock::now(), noFill{};
+
+    explicit Pool(const Profile& p) : dial(p), v2(p.type == "v2ray"), most(p.type == "xhttp" || p.type == "grpc" || (v2 && (p.net == "grpc" || p.net == "xhttp" || p.net == "splithttp")) ? 2 : 3) {}
+    // Xray closes a connection that sends no request within 4 s, an AJK server after 15 s. A ready one is replaced a little
+    // before that, and only while the PC is really in use.
+    double ttl() const { return v2 ? 3.0 : 9.0; }
+    double renew() const { return v2 ? 1.8 : 7.5; }
+    double active() const { return v2 ? (games > 0 ? 5 : 20) : 120; }
+    static double age(Clock::time_point t) { return std::chrono::duration<double>(Clock::now() - t).count(); }
+    static void bury(Warm w) { std::thread([w]() mutable { if (w.t) w.t->close(); if (w.s) w.s->close(); w.t.reset(); w.s.reset(); }).detach(); }
+    static bool alive(const Warm& w) { return w.t ? w.t->alive() : w.s->alive(); }
+
+    void start() { { std::lock_guard<std::mutex> l(m); fill(); } auto self = shared_from_this(); std::thread([self] { self->keep(); }).detach(); }
+    void stop() { std::vector<Warm> all; { std::lock_guard<std::mutex> l(m); on = false; all.swap(items); } cv.notify_all(); for (auto& w : all) bury(w); }
+    void reset() {                                                   // another network
+        std::vector<Warm> all;
+        { std::lock_guard<std::mutex> l(m); all.swap(items); gen++; filling = 0; noFill = {}; early = 0; lastUse = Clock::now(); fill(); }
+        for (auto& w : all) bury(w);
+    }
+    void keep() {
+        std::unique_lock<std::mutex> l(m);
+        while (on) {
+            cv.wait_for(l, std::chrono::milliseconds(v2 ? 500 : 1500));
+            if (!on) return;
+            for (size_t i = 0; i < items.size();) {
+                const bool old = age(items[i].at) > ttl(), gone = !old && !alive(items[i]);
+                if (gone) dropped();
+                if (old || gone) { bury(items[i]); items.erase(items.begin() + (long)i); } else i++;
+            }
+            if (age(lastUse) < active()) fill();
+        }
+    }
+    void dropped() { if (++early >= 6) { early = 0; noFill = Clock::now() + std::chrono::minutes(1); } }    // this server does not keep unused connections
+    void fill() {                                                    // caller holds m
+        if (!on || Clock::now() < noFill) return;
+        int fresh = 0; for (auto& w : items) if (age(w.at) < renew()) fresh++;
+        for (int n = (games > 0 ? 1 : most) - fresh - filling; n > 0; n--) {
+            filling++;
+            auto self = shared_from_this();
+            const unsigned g = gen;
+            std::thread([self, g] {
+                Warm w; bool ok = false;
+                try { if (self->v2) w.s = self->dial.v2Transport(); else w.t = self->dial.channel(); ok = true; } catch (...) {}
+                w.at = Clock::now();
+                std::lock_guard<std::mutex> l(self->m);
+                if (g != self->gen) { if (ok) bury(w); return; }
+                self->filling--;
+                if (ok && self->on) self->items.push_back(w);
+                else if (ok) bury(w);
+                else self->noFill = Clock::now() + std::chrono::seconds(3);
+            }).detach();
+        }
+    }
+    Warm take() {
+        std::lock_guard<std::mutex> l(m);
+        lastUse = Clock::now();
+        Warm got;
+        while (!items.empty() && !got.t && !got.s) {
+            const size_t i = v2 ? items.size() - 1 : 0;              // V2RAY: the youngest, the server's 4 s are running
+            Warm w = items[i]; items.erase(items.begin() + (long)i);
+            if (age(w.at) > ttl()) bury(w);
+            else if (!alive(w)) { dropped(); bury(w); }
+            else { got = w; early = 0; }
+        }
+        fill();
+        return got;
+    }
+};
+
+std::shared_ptr<Client::Pool> Client::pool() { std::lock_guard<std::mutex> l(muxMu_); if (pool_) pool_->games = games_.load(); return pool_; }
+
+void Client::enablePool(bool on) {
+    std::shared_ptr<Pool> old, now;
+    {
+        std::lock_guard<std::mutex> l(muxMu_);
+        if (on && (pool_ || !p_.unsupportedReason().empty() || p_.isDnsLike() || p_.isVayDns() || p_.isSocks5())) return;
+        old.swap(pool_);
+        if (on) now = pool_ = std::make_shared<Pool>(p_);
+    }
+    if (old) old->stop();
+    if (now) now->start();
+}
+
+void Client::dropReady() { if (auto pl = pool()) { std::vector<Pool::Warm> all; { std::lock_guard<std::mutex> l(pl->m); all.swap(pl->items); } for (auto& w : all) Pool::bury(w); } }
+
+SockPtr Client::v2Transport() {
+    if (p_.net == "grpc") return openGrpc(p_);
+    if (p_.net == "ws") return openWs();
+    if (p_.net == "httpupgrade") return upgradeSock(p_);
+    if (p_.net == "xhttp" || p_.net == "splithttp") return openV2Xhttp(p_);
+    std::string err;
+    SockPtr s = tcpConnect(p_.address, p_.port, 15000, err);
+    if (s && p_.isTls()) s = tlsWrap(s, p_.serverName(), p_.insecure, err);
+    if (!s) throw IoError(err);
+    return s;
+}
+TunnelPtr Client::v2Open(SockPtr s, const std::string& host, int port, int cmd) {
+    auto r = std::make_shared<RawTunnel>(s, p_.net == "ws");
+    if (p_.proto == "vmess") return std::make_shared<VmessTunnel>(r, p_.secret, host, port, cmd);
+    r->vless(p_.secret, host, port, cmd);
+    return r;
+}
+
 TunnelPtr Client::open(const std::string& host, int port, int cmd) {
+    try { TunnelPtr t = openIt(host, port, cmd); fails_ = 0; return t; } catch (...) { fails_++; throw; }
+}
+TunnelPtr Client::openIt(const std::string& host, int port, int cmd) {
     std::string why = p_.unsupportedReason();
     if (!why.empty()) throw IoError(why);
     if (p_.isSocks5()) {
@@ -411,27 +533,21 @@ TunnelPtr Client::open(const std::string& host, int port, int cmd) {
         return openSocks5(p_, host, port);
     }
     if (p_.type == "v2ray") {
-        SockPtr s;
-        if (p_.net == "grpc") s = openGrpc(p_);
-        else if (p_.net == "ws") s = openWs();
-        else if (p_.net == "httpupgrade") s = upgradeSock(p_);
-        else if (p_.net == "xhttp" || p_.net == "splithttp") s = openV2Xhttp(p_);
-        else {
-            std::string err;
-            s = tcpConnect(p_.address, p_.port, 15000, err);
-            if (s && p_.isTls()) s = tlsWrap(s, p_.serverName(), p_.insecure, err);
-            if (!s) throw IoError(err);
+        if (auto pl = pool()) {
+            Pool::Warm w = pl->take();
+            if (w.s) { try { return v2Open(w.s, host, port, cmd); } catch (const IoError&) { /* closed in this moment: a new one */ } }
         }
-        auto r = std::make_shared<RawTunnel>(s, p_.net == "ws");
-        if (p_.proto == "vmess") return std::make_shared<VmessTunnel>(r, p_.secret, host, port, cmd);
-        r->vless(p_.secret, host, port, cmd);
-        return r;
+        return v2Open(v2Transport(), host, port, cmd);
     }
     if (auto m = muxPool()) {
         if (!m->unsupported()) {
             try { return std::make_shared<MuxTunnel>(m->open(cmd == 2, host, port)); }
             catch (...) { /* no mux session right now (or an older server): one tunnel for this connection */ }
         }
+    }
+    if (auto pl = pool()) {
+        Pool::Warm w = pl->take();
+        if (w.t) { try { w.t->sendCommand(cmd, host, port, cc_); return w.t; } catch (const IoError&) { Pool::bury(w); } }
     }
     TunnelPtr t = channel();
     try { t->sendCommand(cmd, host, port, cc_); } catch (...) { t->close(); throw; }
@@ -448,7 +564,7 @@ TunnelPtr Client::channel() {
 }
 
 // ------------------------------------------------------------------ mux
-Client::~Client() { std::shared_ptr<MuxPool> m; { std::lock_guard<std::mutex> l(muxMu_); m.swap(mux_); } }
+Client::~Client() { enablePool(false); std::shared_ptr<MuxPool> m; { std::lock_guard<std::mutex> l(muxMu_); m.swap(mux_); } }
 
 bool Client::muxable() const { return !(p_.isSocks5() || p_.type == "v2ray" || p_.isVayDns()); }   // VDNS has its own smux
 
@@ -471,7 +587,10 @@ void Client::setMux(bool on, int sessions) {
 }
 
 void Client::resetConnections() {
+    if (!p_.isVayDns()) dropConnections(dialHosts(p_));              // also what is just being opened
+    fails_ = 0;
     if (auto m = muxPool()) { m->killAll("network changed"); m->warm(); }
+    if (auto pl = pool()) pl->reset();
     if (p_.isVayDns()) resetVayDns();
 }
 

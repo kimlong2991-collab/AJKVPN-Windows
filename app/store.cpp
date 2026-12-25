@@ -8,6 +8,7 @@
 #include <QStandardPaths>
 #include <QUuid>
 #include <set>
+#include <vector>
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -97,9 +98,7 @@ void Store::load() {
     settings.startMinimized = st["minimized"].toBool(false); settings.closeToTray = st["tray"].toBool(true);
     settings.autoConnect = st["auto"].toBool(false); settings.startWithWindows = st["boot"].toBool(false);
     settings.tunMode = st["tun"].toBool(true); settings.congestion = st["cc"].toInt(1); if (settings.congestion < 0 || settings.congestion > 4) settings.congestion = 1; settings.bypass = st["bypass"].toString(settings.bypass);
-    // Mux and QUIC are no longer offered (like the Android app): old saved values are ignored
-    settings.mux = false; settings.muxSessions = st["muxN"].toInt(4); settings.quic = false; settings.udp = st["udp"].toBool(true); settings.warp = st["warp"].toBool(false);
-    if (settings.muxSessions != 2 && settings.muxSessions != 4 && settings.muxSessions != 8) settings.muxSessions = 4;
+    settings.smart = st["smart"].toBool(false); settings.udp = st["udp"].toBool(true); settings.warp = st["warp"].toBool(false);
     if (fresh) { settings.tunMode = true; settings.setSystemProxy = false; save(); }
     if (settings.tunMode) settings.setSystemProxy = false;           // TUN and the system proxy are never on together
     if (!find(selectedId)) selectedId.clear();
@@ -115,7 +114,7 @@ void Store::save() {
     o["groups"] = ga; o["subs"] = sa; o["servers"] = va; o["selected"] = selectedId; o["curGroup"] = currentGroup;
     o["settings"] = QJsonObject{{"port", settings.localPort}, {"sysproxy", settings.setSystemProxy}, {"minimized", settings.startMinimized}, {"tray", settings.closeToTray},
                                 {"auto", settings.autoConnect}, {"boot", settings.startWithWindows}, {"tun", settings.tunMode}, {"cc", settings.congestion}, {"bypass", settings.bypass},
-                                {"mux", settings.mux}, {"muxN", settings.muxSessions}, {"quic", settings.quic}, {"udp", settings.udp}, {"warp", settings.warp}};
+                                {"smart", settings.smart}, {"udp", settings.udp}, {"warp", settings.warp}};
     QSaveFile f(storePath());
     if (f.open(QIODevice::WriteOnly)) { f.write(seal(QJsonDocument(o).toJson(QJsonDocument::Compact))); f.commit(); }
 }
@@ -174,7 +173,7 @@ bool Store::hasNewLinks(const QString& text) const {
     return false;
 }
 ImportResult Store::importText(const QString& text, const QString& subId, qint64 defaultExp, const QString& groupId, bool top) {
-    ImportResult r; std::set<std::string> batch; int topAt = 0;
+    ImportResult r; std::set<std::string> batch; int topAt = 0; QStringList fresh;
     Batch hold;
     for (auto& l : ajk::extractLinks(text.toStdString())) {
         try {
@@ -185,12 +184,30 @@ ImportResult Store::importText(const QString& text, const QString& subId, qint64
             p.name = uniqueName(QString::fromStdString(p.name)).toStdString();
             ServerEntry e; e.id = newId(); e.profile = p; e.subId = subId; e.groupId = groupId.isEmpty() ? currentGroup : groupId;
             if (top) servers.insert(topAt++, e); else servers.append(e);       // imported order is kept, the whole batch lands at the top
-            if (selectedId.isEmpty()) selectedId = e.id;
+            fresh << e.id;
             r.added++;
         } catch (const std::exception& ex) { r.invalid++; if (r.firstError.isEmpty()) r.firstError = ex.what(); }
     }
+    // An import never takes the selected (or connected) server away; only without a usable one the first new server is selected.
+    if (subId.isEmpty()) { auto* cur = selected(); if (!cur || cur->profile.notice) for (const QString& id : fresh) if (!find(id)->profile.notice) { selectedId = id; break; } }
     save(); notify();
     return r;
+}
+void Store::keepIds(const QList<ServerEntry>& old, const QString& subId) {
+    auto key = [](const ajk::Profile& p) { ajk::Profile c = p; c.name.clear(); c.exp = 0; return c.toLink(false); };
+    struct Old { const ServerEntry* e; std::string key; bool used = false; };
+    std::vector<Old> left; for (auto& e : old) if (!e.profile.notice) left.push_back({&e, key(e.profile)});
+    struct New { ServerEntry* e; std::string key; bool done = false; };
+    std::vector<New> now; for (auto& e : servers) if (e.subId == subId && !e.profile.notice) now.push_back({&e, key(e.profile)});
+    for (int pass = 0; pass < 3; pass++)                             // same settings and name, same settings, same name
+        for (auto& n : now) {
+            if (n.done) continue;
+            for (auto& o : left) {
+                if (o.used || (pass != 2 && o.key != n.key) || (pass != 1 && o.e->profile.name != n.e->profile.name)) continue;
+                n.e->id = o.e->id; n.e->pingMs = o.e->pingMs; n.done = o.used = true;
+                break;
+            }
+        }
 }
 QString Store::exportAll() const {
     QStringList l;

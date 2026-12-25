@@ -1,7 +1,10 @@
 #include "net.h"
 #include <chrono>
 #include <cstring>
+#include <algorithm>
+#include <functional>
 #include <map>
+#include <set>
 #include <thread>
 
 #if defined(_WIN32)
@@ -10,7 +13,14 @@
   #include <winsock2.h>
   #include <ws2tcpip.h>
   #include <windows.h>
+  #include <mstcpip.h>
   #pragma comment(lib, "ws2_32.lib")
+  #ifndef IP_UNICAST_IF
+  #define IP_UNICAST_IF 31
+  #endif
+  #ifndef TCP_MAXRT
+  #define TCP_MAXRT 5
+  #endif
   typedef SOCKET sock_t;
   #define BADSOCK INVALID_SOCKET
   static inline void closeSock(sock_t s) { closesocket(s); }
@@ -47,6 +57,31 @@
 
 namespace ajk {
 
+// Windows' own limits are minutes to hours: a connection on a dead path (Wi-Fi off and on, a sleeping laptop, a NAT that forgot
+// it) hung for that long. Unanswered data gives up after `sec`, an idle connection is checked after 30 s of silence.
+static void setDropTime(sock_t s, int sec) {
+#if defined(_WIN32)
+    DWORD v = (DWORD)sec;
+    setsockopt(s, IPPROTO_TCP, TCP_MAXRT, (const char*)&v, sizeof v);
+#elif defined(TCP_USER_TIMEOUT)
+    unsigned v = (unsigned)sec * 1000;
+    setsockopt(s, IPPROTO_TCP, TCP_USER_TIMEOUT, &v, sizeof v);
+#endif
+}
+static void setKeepAlive(sock_t s) {
+    int one = 1;
+    setsockopt(s, SOL_SOCKET, SO_KEEPALIVE, (const char*)&one, sizeof one);
+#if defined(_WIN32)
+    tcp_keepalive k{1, 30000, 5000}; DWORD got = 0;
+    WSAIoctl(s, SIO_KEEPALIVE_VALS, &k, sizeof k, nullptr, 0, &got, nullptr, nullptr);
+#elif defined(TCP_KEEPIDLE)
+    int idle = 30, every = 5;
+    setsockopt(s, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof idle);
+    setsockopt(s, IPPROTO_TCP, TCP_KEEPINTVL, &every, sizeof every);
+#endif
+}
+enum { DROP_SEC = 30, DROP_GAME_SEC = 8, GAME_SNDBUF = 65536 };
+
 bool ISock::readFully(uint8_t* buf, size_t n) {
     size_t got = 0;
     while (got < n) { long r = read(buf + got, n - got); if (r <= 0) return false; got += (size_t)r; }
@@ -57,7 +92,7 @@ bool ISock::readFully(uint8_t* buf, size_t n) {
 class TcpSock : public ISock {
 public:
     explicit TcpSock(sock_t fd) : fd_(fd) { setNonBlock(fd_, true); }
-    ~TcpSock() override { close(); if (fd_ != BADSOCK) closeSock(fd_); }
+    ~TcpSock() override { if (!host_.empty()) unlist(this, host_); close(); if (fd_ != BADSOCK) closeSock(fd_); }
     sock_t fd() const { return fd_; }
     long read(uint8_t* b, size_t n) override {
         int waited = 0;
@@ -104,7 +139,38 @@ public:
     }
     void setReadTimeout(int ms) override { timeoutMs_ = ms; }
     bool closed() const { return closed_; }
+    bool alive() override {
+        if (closed_) return false;
+        char b; long r = ::recv(fd_, &b, 1, MSG_PEEK);
+        return r > 0 || (r < 0 && WOULDBLOCK(lastErr()));
+    }
+    void lowLatency() override {
+        int v = GAME_SNDBUF;                       // a stall stays short: no seconds of old packets that go out first afterwards
+        setsockopt(fd_, SOL_SOCKET, SO_SNDBUF, (const char*)&v, sizeof v);
+        setDropTime(fd_, DROP_GAME_SEC);
+    }
+    // Connections to a server are listed by its name; false: the network changed while this one was being opened.
+    static unsigned epochOf(const std::string& host) { std::lock_guard<std::mutex> g(listMu()); return list()[host].epoch; }
+    bool enlist(const std::string& host, unsigned epoch) {
+        std::lock_guard<std::mutex> g(listMu());
+        auto& e = list()[host];
+        if (e.epoch != epoch) return false;
+        host_ = host; e.open.insert(this);
+        return true;
+    }
+    static void drop(const std::string& host) {
+        std::lock_guard<std::mutex> g(listMu());               // unlist() waits for this: none of them can go away meanwhile
+        auto& e = list()[host];
+        e.epoch++;
+        for (auto* s : e.open) s->close();
+    }
+    static int count(const std::string& host) { std::lock_guard<std::mutex> g(listMu()); return (int)list()[host].open.size(); }
 private:
+    struct Listed { unsigned epoch = 0; std::set<TcpSock*> open; };
+    static std::mutex& listMu() { static std::mutex* m = new std::mutex; return *m; }       // never destroyed: threads may outlive main()
+    static std::map<std::string, Listed>& list() { static auto* l = new std::map<std::string, Listed>; return *l; }
+    static void unlist(TcpSock* s, const std::string& host) { std::lock_guard<std::mutex> g(listMu()); list()[host].open.erase(s); }
+    std::string host_;
     sock_t fd_;
     std::atomic<bool> closed_{false};
     std::mutex wl_;
@@ -112,18 +178,13 @@ private:
 };
 
 namespace {
-struct AddrEntry { std::vector<std::string> ips; std::chrono::steady_clock::time_point at; bool pinned = false; };
+struct AddrEntry { std::vector<std::string> ips; std::chrono::steady_clock::time_point at; bool pinned = false, old = false; bool fresh() const { return !old && std::chrono::steady_clock::now() - at < std::chrono::minutes(10); } };
 std::mutex g_addrMu;
 std::map<std::string, AddrEntry> g_addr;
 
-std::vector<std::string> resolve(const std::string& host, std::string& err) {
-    std::string key = host;
-    for (auto& c : key) c = (char)tolower((unsigned char)c);
-    {
-        std::lock_guard<std::mutex> g(g_addrMu);
-        auto it = g_addr.find(key);
-        if (it != g_addr.end() && (it->second.pinned || std::chrono::steady_clock::now() - it->second.at < std::chrono::minutes(10))) return it->second.ips;
-    }
+std::set<std::string> g_looking;                   // being looked up again in the background (g_addrMu)
+
+std::vector<std::string> lookup(const std::string& host, const std::string& key) {
     addrinfo hints; memset(&hints, 0, sizeof hints);
     hints.ai_socktype = SOCK_STREAM; hints.ai_family = AF_UNSPEC;
     addrinfo* res = nullptr;
@@ -139,14 +200,49 @@ std::vector<std::string> resolve(const std::string& host, std::string& err) {
     }
     v4.insert(v4.end(), v6.begin(), v6.end());
     std::lock_guard<std::mutex> g(g_addrMu);
-    if (!v4.empty()) { g_addr[key] = AddrEntry{v4, std::chrono::steady_clock::now()}; return v4; }
     auto it = g_addr.find(key);
-    if (it != g_addr.end()) return it->second.ips;          // stale beats nothing
-    err = "cannot resolve server address";
+    if (it != g_addr.end() && it->second.pinned) return it->second.ips;          // TUN mode came up meanwhile: its addresses count
+    if (!v4.empty()) g_addr[key] = AddrEntry{v4, std::chrono::steady_clock::now()};
     return v4;
 }
 
-sock_t connectOne(const std::string& ip, int port, int timeoutMs) {
+// A known address is used at once, an old one is renewed behind it: right after a network change Windows' DNS is often not ready
+// for seconds, and every new connection waited for it.
+std::vector<std::string> resolve(const std::string& host, std::string& err) {
+    std::string key = host;
+    for (auto& c : key) c = (char)tolower((unsigned char)c);
+    {
+        std::lock_guard<std::mutex> g(g_addrMu);
+        auto it = g_addr.find(key);
+        if (it != g_addr.end()) {
+            if (!it->second.pinned && !it->second.fresh() && g_looking.insert(key).second)
+                std::thread([host, key] { try { lookup(host, key); } catch (...) {} std::lock_guard<std::mutex> l(g_addrMu); g_looking.erase(key); }).detach();
+            return it->second.ips;
+        }
+    }
+    std::vector<std::string> ips = lookup(host, key);
+    if (ips.empty()) err = "cannot resolve server address";
+    return ips;
+}
+
+std::map<std::string, unsigned> g_via;             // routeHostVia (g_addrMu)
+unsigned viaOf(const std::string& host) {
+    std::string k = host; for (auto& c : k) c = (char)tolower((unsigned char)c);
+    std::lock_guard<std::mutex> g(g_addrMu);
+    auto it = g_via.find(k); return it == g_via.end() ? 0 : it->second;
+}
+void useAdapter(sock_t s, unsigned ifIndex) {
+    if (!ifIndex) return;
+#if defined(_WIN32)
+    DWORD v = htonl(ifIndex);                      // IPv4: network byte order
+    setsockopt(s, IPPROTO_IP, IP_UNICAST_IF, (const char*)&v, sizeof v);
+#else
+    (void)s;
+#endif
+}
+
+// stopped: the network changed, this attempt belongs to the old one
+sock_t connectOne(const std::string& ip, int port, int timeoutMs, unsigned via, const std::function<bool()>& stopped) {
     sockaddr_storage ss; memset(&ss, 0, sizeof ss); int len;
     int fam;
     if (inet_pton(AF_INET, ip.c_str(), &((sockaddr_in*)&ss)->sin_addr) == 1) {
@@ -159,15 +255,23 @@ sock_t connectOne(const std::string& ip, int port, int timeoutMs) {
     setNonBlock(s, true);
     int one = 1;
     setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char*)&one, sizeof one);
-    setsockopt(s, SOL_SOCKET, SO_KEEPALIVE, (const char*)&one, sizeof one);
+    setKeepAlive(s);
+    if (fam == AF_INET) useAdapter(s, via);
     int r = ::connect(s, (sockaddr*)&ss, len);
     if (r != 0) {
         if (!WOULDBLOCK(lastErr())) { closeSock(s); return BADSOCK; }
-        int ev = pollFd(s, POLLOUT_, timeoutMs);
-        int soerr = 0; socklen_t sl = sizeof soerr;
-        getsockopt(s, SOL_SOCKET, SO_ERROR, (char*)&soerr, &sl);
+        int ev = 0, soerr = 0;
+        // in short steps: ends at once on a network change, and when an old Windows' WSAPoll does not report a refused connection
+        for (const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs); ev <= 0 && !soerr && !stopped();) {
+            const long left = (long)std::chrono::duration_cast<std::chrono::milliseconds>(until - std::chrono::steady_clock::now()).count();
+            if (left <= 0) break;
+            ev = pollFd(s, POLLOUT_, (int)std::min(left, 100L));
+            socklen_t sl = sizeof soerr;
+            getsockopt(s, SOL_SOCKET, SO_ERROR, (char*)&soerr, &sl);
+        }
         if (ev <= 0 || soerr != 0) { closeSock(s); return BADSOCK; }
     }
+    setDropTime(s, DROP_SEC);
     return s;
 }
 }  // namespace
@@ -177,12 +281,19 @@ SockPtr tcpConnect(const std::string& host, int port, int timeoutMs, std::string
     if (h.size() > 2 && h.front() == '[' && h.back() == ']') h = h.substr(1, h.size() - 2);
     std::vector<std::string> ips = resolve(h, err);
     if (ips.empty()) return nullptr;
-    for (size_t i = 0; i < ips.size(); i++) {
-        sock_t s = connectOne(ips[i], port, i + 1 == ips.size() ? timeoutMs : std::min(timeoutMs, 4000));
-        if (s != BADSOCK) return std::make_shared<TcpSock>(s);
+    const unsigned via = viaOf(h);
+    std::string key = h; for (auto& c : key) c = (char)tolower((unsigned char)c);
+    const unsigned epoch = TcpSock::epochOf(key);
+    auto stopped = [&] { return TcpSock::epochOf(key) != epoch; };
+    for (size_t i = 0; i < ips.size() && !stopped(); i++) {
+        sock_t s = connectOne(ips[i], port, i + 1 == ips.size() ? timeoutMs : std::min(timeoutMs, 4000), via, stopped);
+        if (s == BADSOCK) continue;
+        auto t = std::make_shared<TcpSock>(s);
+        if (t->enlist(key, epoch)) return t;
+        break;
     }
-    { std::lock_guard<std::mutex> g(g_addrMu); std::string key = h; for (auto& c : key) c = (char)tolower((unsigned char)c);
-      auto it = g_addr.find(key); if (it != g_addr.end() && !it->second.pinned) g_addr.erase(it); }
+    if (stopped()) { err = "the network changed"; return nullptr; }
+    { std::lock_guard<std::mutex> g(g_addrMu); auto it = g_addr.find(key); if (it != g_addr.end()) it->second.old = true; }   // maybe the server moved: looked up again
     err = "connection failed";
     return nullptr;
 }
@@ -210,6 +321,25 @@ void unpinHost(const std::string& host) {
     if (it != g_addr.end() && it->second.pinned) g_addr.erase(it);
 }
 
+bool isPinned(const std::string& host) {
+    std::lock_guard<std::mutex> g(g_addrMu);
+    auto it = g_addr.find(lowerKey(host));
+    return it != g_addr.end() && it->second.pinned;
+}
+void dropConnections(const std::vector<std::string>& hosts) {
+    for (auto& h : hosts) {
+        const std::string k = lowerKey(h);
+        TcpSock::drop(k);
+        std::lock_guard<std::mutex> g(g_addrMu);
+        auto it = g_addr.find(k); if (it != g_addr.end()) it->second.old = true;
+    }
+}
+int openConnections(const std::string& host) { return TcpSock::count(lowerKey(host)); }
+void routeHostVia(const std::string& host, unsigned ifIndex) {
+    std::lock_guard<std::mutex> g(g_addrMu);
+    if (ifIndex) g_via[lowerKey(host)] = ifIndex; else g_via.erase(lowerKey(host));
+}
+
 // ------------------------------------------------------------------ UDP (AJKDNS)
 UdpSock::~UdpSock() { close(); if (fd_ != -1) { closeSock((sock_t)fd_); fd_ = -1; } }
 void UdpSock::close() { closed_ = true; }
@@ -233,6 +363,7 @@ UdpPtr UdpSock::connect(const std::string& host, int port, std::string& err) {
 #if defined(_WIN32)
         { BOOL no = FALSE; DWORD ret = 0; WSAIoctl(s, _WSAIOW(IOC_VENDOR, 12), &no, sizeof no, nullptr, 0, &ret, nullptr, nullptr); }   // SIO_UDP_CONNRESET off: ICMP unreachable must not kill the socket
 #endif
+        if (fam == AF_INET) useAdapter(s, viaOf(h));
         if (::connect(s, (sockaddr*)&ss, len) != 0) { closeSock(s); continue; }
         setNonBlock(s, true);
         auto u = std::make_shared<UdpSock>();
@@ -353,6 +484,25 @@ std::string httpStatusLine(const std::string& head) { size_t nl = head.find("\r\
 namespace ajk {
 
 namespace {
+// TLS sessions per server: a resumed handshake needs no certificate (3-5 KB less for every connection, one round trip less with
+// TLS 1.2). Kept apart by address, name and options, so a session is only used where it was made.
+std::mutex g_sessMu;
+std::map<std::string, SSL_SESSION*> g_sess;
+int sessKeyIndex() {
+    static int i = SSL_get_ex_new_index(0, nullptr, nullptr, nullptr, [](void*, void* p, CRYPTO_EX_DATA*, int, long, void*) { delete (std::string*)p; });
+    return i;
+}
+int onNewSession(SSL* ssl, SSL_SESSION* s) {
+    auto* k = (std::string*)SSL_get_ex_data(ssl, sessKeyIndex());
+    if (!k) return 0;
+    std::lock_guard<std::mutex> g(g_sessMu);
+    if (g_sess.size() > 32 && !g_sess.count(*k)) { for (auto& e : g_sess) SSL_SESSION_free(e.second); g_sess.clear(); }
+    SSL_SESSION*& e = g_sess[*k];
+    if (e) SSL_SESSION_free(e);
+    e = s;
+    return 1;                                      // the reference is ours now
+}
+
 SSL_CTX* ctxFor(bool insecure) {
     static std::mutex mu; static SSL_CTX* secure = nullptr; static SSL_CTX* loose = nullptr;
     std::lock_guard<std::mutex> g(mu);
@@ -361,6 +511,8 @@ SSL_CTX* ctxFor(bool insecure) {
     c = SSL_CTX_new(TLS_client_method());
     if (!c) return nullptr;
     SSL_CTX_set_min_proto_version(c, TLS1_2_VERSION);
+    SSL_CTX_set_session_cache_mode(c, SSL_SESS_CACHE_CLIENT | SSL_SESS_CACHE_NO_INTERNAL);
+    SSL_CTX_sess_set_new_cb(c, onNewSession);
     if (insecure) { SSL_CTX_set_verify(c, SSL_VERIFY_NONE, nullptr); return c; }
     SSL_CTX_set_verify(c, SSL_VERIFY_PEER, nullptr);
 #if defined(_WIN32)
@@ -402,6 +554,7 @@ public:
                 err = std::string("TLS handshake failed: ") + buf; return false;
             }
             waited += 100;
+            if (raw_->closed()) { err = "connection closed"; return false; }
             if (waited > timeoutMs) { err = "TLS handshake timed out"; return false; }
         }
     }
@@ -433,6 +586,8 @@ public:
         }
         return true;
     }
+    bool alive() override { return raw_->alive(); }
+    void lowLatency() override { raw_->lowLatency(); }
     void shutdownWrite() override { raw_->shutdownWrite(); }
     void close() override { raw_->close(); }
     void setReadTimeout(int ms) override { timeoutMs_ = ms; }
@@ -462,6 +617,17 @@ SockPtr tlsWrap(SockPtr rawIn, const std::string& sni, bool insecure, std::strin
     if (!insecure) {
         if (isIp) X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), sni.c_str());
         else SSL_set1_host(ssl, sni.c_str());
+    }
+    {
+        sockaddr_storage ss; memset(&ss, 0, sizeof ss); socklen_t sl = sizeof ss; char ip[INET6_ADDRSTRLEN] = {0}; int port = 0;
+        getpeername(raw->fd(), (sockaddr*)&ss, &sl);
+        if (ss.ss_family == AF_INET) { inet_ntop(AF_INET, &((sockaddr_in*)&ss)->sin_addr, ip, sizeof ip); port = ntohs(((sockaddr_in*)&ss)->sin_port); }
+        else if (ss.ss_family == AF_INET6) { inet_ntop(AF_INET6, &((sockaddr_in6*)&ss)->sin6_addr, ip, sizeof ip); port = ntohs(((sockaddr_in6*)&ss)->sin6_port); }
+        const std::string key = std::string(ip) + "|" + std::to_string(port) + "|" + sni + (insecure ? "|i" : "|v") + (h2 ? "h" : "") + (tls12only ? "2" : "");
+        SSL_set_ex_data(ssl, sessKeyIndex(), new std::string(key));
+        std::lock_guard<std::mutex> g(g_sessMu);
+        auto it = g_sess.find(key);
+        if (it != g_sess.end()) SSL_set_session(ssl, it->second);
     }
     auto t = std::make_shared<TlsSock>(raw, ssl);
     if (!t->handshake(err, 15000)) { raw->close(); return nullptr; }

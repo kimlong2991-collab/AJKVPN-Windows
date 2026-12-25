@@ -1,5 +1,6 @@
 #include "tunmode.h"
 #include "../core/net.h"
+#include "../core/smart.h"
 #include "../core/warp.h"
 
 #ifndef _WIN32
@@ -13,12 +14,15 @@ bool TunSession::startWarp(std::shared_ptr<ajk::Client>, int, const std::string&
 bool TunSession::routeServer(std::string& err) { err = "TUN mode is only available on Windows"; return false; }
 void TunSession::stop() {}
 void TunSession::refreshRoutes() {}
+unsigned TunSession::realInterface() { return 0; }
+bool TunSession::switchServer(std::shared_ptr<ajk::Client>, const std::map<std::string, std::vector<std::string>>&, std::string& err) { err = "TUN mode is only available on Windows"; return false; }
 bool TunSession::engineRunning(std::string&) { return true; }
 bool TunSession::routesPresent() { return true; }
 bool TunSession::isAdmin() { return false; }
 bool TunSession::relaunchAsAdmin(const std::string&) { return false; }
 bool TunSession::filesPresent(const std::string&, std::string& missing) { missing = "Windows"; return false; }
 void TunSession::cleanupStale() {}
+bool TunSession::trafficOk(std::string&) { return true; }
 uint64_t TunSession::warpUp() const { return 0; }
 uint64_t TunSession::warpDown() const { return 0; }
 #else
@@ -30,6 +34,7 @@ uint64_t TunSession::warpDown() const { return 0; }
 #include <iphlpapi.h>
 #include <netioapi.h>
 #include <shellapi.h>
+#include <tlhelp32.h>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -46,6 +51,7 @@ namespace {
 const char* kTunName = "AJKVPN";
 const char* kTunAddr = "10.77.0.2";
 const char* kTunGw = "10.77.0.1";
+const int kTunMtu = 1420;
 
 std::wstring W(const std::string& s) {
     if (s.empty()) return L"";
@@ -144,42 +150,57 @@ bool bestRealRoute(const std::string& ip, const NET_LUID& tun, MIB_IPFORWARD_ROW
     return found;
 }
 
-// A DNS question section: returns the end offset of the first question and its type (0 on a malformed packet).
-bool parseQuestion(const std::string& q, size_t& qend, uint16_t& qtype) {
-    if (q.size() < 17) return false;
-    size_t i = 12;
-    while (i < q.size() && (uint8_t)q[i] != 0) { if ((uint8_t)q[i] & 0xC0) return false; i += 1 + (uint8_t)q[i]; }
-    if (i + 5 > q.size()) return false;
-    qtype = (uint16_t)(((uint8_t)q[i + 1] << 8) | (uint8_t)q[i + 2]);
-    qend = i + 5;
-    return true;
+// The next three were done by starting route.exe, taskkill, netsh and ipconfig: 0.1 - 0.5 s each, 1 - 2 s of every connect.
+// A program left behind by a crashed run.
+void killEngine(const wchar_t* exe) {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return;
+    PROCESSENTRY32W e; memset(&e, 0, sizeof e); e.dwSize = sizeof e;
+    for (BOOL ok = Process32FirstW(snap, &e); ok; ok = Process32NextW(snap, &e)) {
+        if (_wcsicmp(e.szExeFile, exe) != 0) continue;
+        HANDLE p = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, e.th32ProcessID);
+        if (!p) continue;
+        TerminateProcess(p, 0); WaitForSingleObject(p, 2000); CloseHandle(p);
+    }
+    CloseHandle(snap);
 }
-
-// DNS over the AJK tunnel (TCP framing). Returns the reply without the 2-byte length.
-bool dnsOverTunnel(ajk::Client& c, const char* ip, const std::string& q, std::string& resp) {
-    try {
-        auto t = c.openTcp(ip, 53);
-        auto done = std::make_shared<std::atomic<bool>>(false);
-        std::thread([t, done] {                                   // watchdog: never hang on a dead server
-            for (int i = 0; i < 60 && !*done; i++) Sleep(100);
-            if (!*done) t->close();
-        }).detach();
-        std::string f; f.push_back((char)(q.size() >> 8)); f.push_back((char)(q.size() & 255)); f += q;
-        bool good = false;
-        try {
-            t->send((const uint8_t*)f.data(), f.size());
-            std::string buf; ajk::Bytes b;
-            while (t->recv(b)) {
-                buf.append((const char*)b.data(), b.size());
-                if (buf.size() >= 2) {
-                    size_t L = ((size_t)(uint8_t)buf[0] << 8) | (uint8_t)buf[1];
-                    if (buf.size() >= 2 + L) { resp = buf.substr(2, L); good = resp.size() >= 12; break; }
-                }
-            }
-        } catch (...) {}
-        *done = true; t->close();
-        return good;
-    } catch (...) { return false; }
+// Every route to exactly this address (a bypass route of a crashed run).
+void removeHostRoutes(const std::string& ip) {
+    const SOCKADDR_INET dest = v4(ip.c_str());
+    PMIB_IPFORWARD_TABLE2 t = nullptr;
+    if (GetIpForwardTable2(AF_INET, &t) != NO_ERROR || !t) return;
+    for (ULONG i = 0; i < t->NumEntries; i++)
+        if (t->Table[i].DestinationPrefix.PrefixLength == 32 && t->Table[i].DestinationPrefix.Prefix.Ipv4.sin_addr.s_addr == dest.Ipv4.sin_addr.s_addr) DeleteIpForwardEntry2(&t->Table[i]);
+    FreeMibTable(t);
+}
+void flushDns() {
+    static BOOL(WINAPI* flush)() = [] {
+        HMODULE m = LoadLibraryExW(L"dnsapi.dll", nullptr, 0x00000800 /* LOAD_LIBRARY_SEARCH_SYSTEM32 */);
+        BOOL(WINAPI* f)() = nullptr;
+        if (m) *(FARPROC*)&f = GetProcAddress(m, "DnsFlushResolverCache");
+        return f;
+    }();
+    if (!flush || !flush()) runHidden("ipconfig /flushdns");
+}
+// The adapter's DNS servers. Windows 10 2004 and later have a call for it, older ones need netsh.
+void setDnsServers(const NET_LUID& luid, const std::string& first, const std::string& second = "") {
+    struct Settings {                                              // DNS_INTERFACE_SETTINGS, version 1 (not in older SDKs)
+        ULONG Version; ULONG64 Flags; PWSTR Domain, NameServer, SearchList;
+        ULONG RegistrationEnabled, RegisterAdapterName, EnableLLMNR, QueryAdapterName; PWSTR ProfileNameServer;
+    };
+    typedef DWORD(WINAPI* SetFn)(GUID, const Settings*);
+    static SetFn set = [] { SetFn f = nullptr; if (HMODULE m = GetModuleHandleW(L"iphlpapi.dll")) *(FARPROC*)&f = GetProcAddress(m, "SetInterfaceDnsSettings"); return f; }();
+    GUID id{};
+    if (set && ConvertInterfaceLuidToGuid(&luid, &id) == NO_ERROR) {
+        std::wstring list = W(second.empty() ? first : first + "," + second);
+        Settings s; memset(&s, 0, sizeof s);
+        s.Version = 1; s.Flags = 0x0002 /* DNS_SETTING_NAMESERVER */; s.NameServer = &list[0];
+        if (set(id, &s) == NO_ERROR) return;
+    }
+    const std::string n = std::string("\"") + kTunName + "\"";
+    if (runHidden("netsh interface ipv4 set dnsservers name=" + n + " source=static address=" + first + " validate=no") != 0)
+        runHidden("netsh interface ip set dns name=" + n + " static " + first + " validate=no");
+    if (!second.empty()) runHidden("netsh interface ipv4 add dnsservers name=" + n + " address=" + second + " index=2 validate=no");
 }
 
 // One plain HTTP request to 1.1.1.1:443 made by THIS process: it follows the routing table, so it goes
@@ -238,7 +259,14 @@ struct WintunApi {
 struct TunSession::Impl {
     HANDLE job = nullptr, proc = nullptr;
     std::atomic<bool> run{false};
-    SOCKET udp = INVALID_SOCKET;
+    // the DNS forwarder's socket; answers still under way when the session ends find it closed
+    struct DnsSock {
+        SOCKET s = INVALID_SOCKET; std::mutex m;
+        void send(const ajk::Bytes& r, const sockaddr_in& to) { std::lock_guard<std::mutex> g(m); if (s != INVALID_SOCKET) sendto(s, (const char*)r.data(), (int)r.size(), 0, (const sockaddr*)&to, sizeof to); }
+        void close() { std::lock_guard<std::mutex> g(m); if (s != INVALID_SOCKET) { closesocket(s); s = INVALID_SOCKET; } }
+    };
+    std::shared_ptr<DnsSock> udp;
+    std::shared_ptr<ajk::DnsProxy> dns;
     std::thread dnsThread;
     std::shared_ptr<ajk::Client> client;
     std::vector<std::string> pinnedHosts;
@@ -247,9 +275,6 @@ struct TunSession::Impl {
     std::vector<MIB_IPFORWARD_ROW2> bypassRows;                   // the server bypass routes (re-made after a network change)
     NET_LUID tunLuid{};
     std::mutex routeMu;
-    std::mutex cacheMu;
-    std::map<std::string, std::pair<std::chrono::steady_clock::time_point, std::string>> cache;
-    std::atomic<int> inflight{0};
     std::string logPath;
     // Cloudflare WARP: Wintun session in this process + WireGuard
     WintunApi wt;
@@ -287,45 +312,19 @@ struct TunSession::Impl {
 
     void dnsLoop() {
         std::vector<char> buf(4096);
+        auto sock = udp;
         while (run) {
             sockaddr_in from{}; int fl = sizeof from;
-            int n = recvfrom(udp, buf.data(), (int)buf.size(), 0, (sockaddr*)&from, &fl);
+            int n = recvfrom(sock->s, buf.data(), (int)buf.size(), 0, (sockaddr*)&from, &fl);
             if (n < 0) { if (!run) break; Sleep(20); continue; }
-            if (n < 12 || inflight >= 96) continue;
-            std::string q(buf.data(), (size_t)n);
-            size_t qend = 0; uint16_t qt = 0;
-            if (parseQuestion(q, qend, qt) && qt == 28) {         // AAAA: answer "no data" at once, so apps use IPv4 (all traffic is IPv4 through the tunnel)
-                std::string r = q.substr(0, qend);
-                r[2] = (char)(0x80 | (q[2] & 0x01));              // QR, RD copied
-                r[3] = (char)0x80;                                // RA, NOERROR
-                r[6] = r[7] = r[8] = r[9] = r[10] = r[11] = 0;    // no answer / authority / additional records
-                sendto(udp, r.data(), (int)r.size(), 0, (sockaddr*)&from, sizeof from);
-                continue;
-            }
-            inflight++;
-            std::thread([this, q, from] { answer(q, from); inflight--; }).detach();
+            dns->query(ajk::Bytes(buf.begin(), buf.begin() + n), [sock, from](const ajk::Bytes& r) { sock->send(r, from); });
         }
     }
-    void answer(const std::string& q, sockaddr_in from) {
-        std::string key = q.substr(2), resp;
-        auto now = std::chrono::steady_clock::now();
-        {
-            std::lock_guard<std::mutex> g(cacheMu);
-            auto it = cache.find(key);
-            if (it != cache.end() && now - it->second.first < std::chrono::seconds(60)) resp = it->second.second;
-        }
-        if (resp.empty()) {
-            std::shared_ptr<ajk::Client> c = client;
-            if (!c) return;
-            if (!dnsOverTunnel(*c, "1.1.1.1", q, resp) && !dnsOverTunnel(*c, "8.8.8.8", q, resp)) return;
-            if ((resp[3] & 0x0F) == 0) {
-                std::lock_guard<std::mutex> g(cacheMu);
-                if (cache.size() > 2048) cache.clear();
-                cache[key] = {now, resp};
-            }
-        }
-        resp[0] = q[0]; resp[1] = q[1];                           // transaction id of this query
-        if (run) sendto(udp, resp.data(), (int)resp.size(), 0, (sockaddr*)&from, sizeof from);
+    // for cleanupStale(): the bypass routes a crashed app leaves behind
+    void saveRoutes() {
+        std::string rf; for (auto& ip : bypassIps) rf += ip + "\n";
+        HANDLE f = CreateFileW(W(routesFile()).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (f != INVALID_HANDLE_VALUE) { DWORD n; WriteFile(f, rf.data(), (DWORD)rf.size(), &n, nullptr); CloseHandle(f); }
     }
 };
 
@@ -363,12 +362,12 @@ void TunSession::cleanupStale() {
         size_t e = list.find('\n', pos); if (e == std::string::npos) e = list.size();
         std::string ip = list.substr(pos, e - pos);
         while (!ip.empty() && (ip.back() == '\r' || ip.back() == ' ')) ip.pop_back();
-        if (!ip.empty() && ip.find_first_not_of("0123456789.") == std::string::npos) runHidden("route delete " + ip + " mask 255.255.255.255");
+        if (!ip.empty() && ip.find_first_not_of("0123456789.") == std::string::npos) removeHostRoutes(ip);
         pos = e + 1;
     }
     DeleteFileW(W(routesFile()).c_str());
-    runHidden("taskkill /F /IM hev-socks5-tunnel.exe");
-    runHidden("taskkill /F /IM tun2socks.exe");
+    killEngine(L"hev-socks5-tunnel.exe");
+    killEngine(L"tun2socks.exe");
 }
 
 // 1. of TUN mode and of WARP: every address this client dials is resolved once, pinned and routed around the tunnel.
@@ -377,14 +376,7 @@ bool TunSession::routeServer(std::string& err) {
     // 1. Every address this client dials (server, its HTTP proxy, a custom AJKDNS resolver) is resolved ONCE now, pinned (no later DNS
     //    lookup can ever go through the tunnel itself) and routed around the tunnel, or its traffic would loop back into it.
     const ajk::Profile& p = d.client->profile();
-    std::vector<std::string> hosts{p.address};
-    if (p.hasProxy() && !p.proxyHost().empty()) hosts.push_back(p.proxyHost());
-    if (p.isDnsLike()) {
-        std::string dh; int dp = 0;
-        if (p.dnsTarget(dh, dp) && dh != p.address) hosts.push_back(dh);
-    }
-    if (p.isVayDns()) { std::string vh = p.vayTargetHost(); if (!vh.empty() && vh != p.address) hosts.push_back(vh); }   // VDNS resolver (UDP / DoT / DoH host)
-    std::string rf;
+    const std::vector<std::string> hosts = ajk::dialHosts(p);
     for (auto& h : hosts) {
         std::string why;
         std::vector<std::string> ips = ajk::resolveV4(h, why);
@@ -396,12 +388,11 @@ bool TunSession::routeServer(std::string& err) {
             if (dup) continue;
             MIB_IPFORWARD_ROW2 made{};
             if (!bypassRoute(ip, made, why)) { err = why; stop(); return false; }
-            d.routes.push_back(made); d.bypassRows.push_back(made); d.bypassIps.push_back(ip); rf += ip + "\n";
+            d.routes.push_back(made); d.bypassRows.push_back(made); d.bypassIps.push_back(ip);
         }
     }
     if (d.bypassIps.empty()) { err = "No route to the server (are you online?)"; stop(); return false; }
-    { HANDLE f = CreateFileW(W(routesFile()).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-      if (f != INVALID_HANDLE_VALUE) { DWORD n; WriteFile(f, rf.data(), (DWORD)rf.size(), &n, nullptr); CloseHandle(f); } }
+    d.saveRoutes();
 
     return true;
 }
@@ -411,6 +402,8 @@ bool TunSession::routeServer(std::string& err) {
 bool TunSession::start(std::shared_ptr<ajk::Client> client, int socksPort, const std::string& exeDir, std::string& err) {
     if (warp_) return startWarp(client, socksPort, exeDir, err);
     bool hev = fileExists(exeDir + "\\hev-socks5-tunnel.exe"), t2s = fileExists(exeDir + "\\tun2socks.exe");
+    hasT2s_ = t2s;
+    if (t2s_ && t2s) hev = false;
     if (hev) {
         if (startWith(true, client, socksPort, exeDir, err)) return true;
         if (!t2s) return false;
@@ -425,6 +418,7 @@ bool TunSession::start(std::shared_ptr<ajk::Client> client, int socksPort, const
 
 bool TunSession::startWith(bool hev, std::shared_ptr<ajk::Client> client, int socksPort, const std::string& exeDir, std::string& err) {
     stop();
+    hev_ = hev;
     Impl& d = *d_;
     d.client = client;
     if (!isAdmin()) { err = "TUN mode needs administrator rights"; return false; }
@@ -444,14 +438,14 @@ bool TunSession::startWith(bool hev, std::shared_ptr<ajk::Client> client, int so
     PROCESS_INFORMATION pi{};
     std::string cmd;
     if (hev) {
-        // hev reads a YAML file. MTU 8500 (hev's own default): ~6x fewer packets per MB through Wintun and lwIP.
+        // hev reads a YAML file. MTU 1420, like the phone apps.
         // 4 MB Wintun ring: no dropped packets in a burst at full line speed. SOCKS5 pipeline: greeting + CONNECT in
         // one write, no local round trips per new connection. UDP through UDP ASSOCIATE (games, calls); a quiet UDP
         // session lives 3 min with the gaming switch on (a pause in a match), 1 min otherwise.
         std::string yml =
             std::string("tunnel:\n") +
             "  name: " + kTunName + "\n"
-            "  mtu: 8500\n"
+            "  mtu: " + std::to_string(kTunMtu) + "\n"
             "socks5:\n"
             "  port: " + std::to_string(socksPort) + "\n"
             "  address: 127.0.0.1\n"
@@ -464,6 +458,7 @@ bool TunSession::startWith(bool hev, std::shared_ptr<ajk::Client> client, int so
             "  udp-recv-buffer-size: 1048576\n"
             "  udp-copy-buffer-nums: 32\n"
             "  connect-timeout: 10000\n"
+            "  udp-new-timeout: 60000\n"
             "  udp-read-write-timeout: " + std::string(udpGaming_ ? "180000" : "60000") + "\n"
             "  log-level: warn\n";
         std::string cfg = tempFile("ajkvpn-hev.yml");
@@ -472,7 +467,7 @@ bool TunSession::startWith(bool hev, std::shared_ptr<ajk::Client> client, int so
         DWORD n = 0; WriteFile(f, yml.data(), (DWORD)yml.size(), &n, nullptr); CloseHandle(f);
         cmd = "\"" + exeDir + "\\hev-socks5-tunnel.exe\" \"" + cfg + "\"";
     } else {
-        cmd = "\"" + exeDir + "\\tun2socks.exe\" -device tun://" + kTunName + " -proxy socks5://127.0.0.1:" + std::to_string(socksPort) + " -loglevel info"
+        cmd = "\"" + exeDir + "\\tun2socks.exe\" -device tun://" + kTunName + " -proxy socks5://127.0.0.1:" + std::to_string(socksPort) + " -mtu " + std::to_string(kTunMtu) + " -loglevel info"
               // tun2socks' TCP stack (gVisor) has small default buffers: 4 MB send / receive + auto-tuning for full speed
               + " -tcp-sndbuf 4MB -tcp-rcvbuf 4MB -tcp-auto-tuning"
               + (udpGaming_ ? " -udp-timeout 3m" : "");
@@ -493,13 +488,13 @@ bool TunSession::startWith(bool hev, std::shared_ptr<ajk::Client> client, int so
 
     // 3. wait for the Wintun adapter to exist AND be up (a leftover adapter of a crashed run exists but stays down until the engine opens it)
     NET_LUID luid{}; NET_IFINDEX idx = 0; bool up = false;
-    for (int i = 0; i < 150 && !up; i++) {
+    for (int i = 0; i < 750 && !up; i++) {
         if (WaitForSingleObject(d.proc, 0) == WAIT_OBJECT_0) { err = engine + " stopped: " + tailOf(d.logPath); stop(); return false; }
         if (ConvertInterfaceAliasToLuid(W(kTunName).c_str(), &luid) == NO_ERROR && ConvertInterfaceLuidToIndex(&luid, &idx) == NO_ERROR && idx) {
             MIB_IF_ROW2 row{}; row.InterfaceLuid = luid;
             if (GetIfEntry2(&row) == NO_ERROR && row.OperStatus == IfOperStatusUp) up = true;
         }
-        if (!up) Sleep(100);
+        if (!up) Sleep(20);
     }
     if (!up) { err = "The TUN adapter did not come up: " + tailOf(d.logPath); stop(); return false; }
     d.tunLuid = luid;
@@ -513,35 +508,39 @@ bool TunSession::startWith(bool hev, std::shared_ptr<ajk::Client> client, int so
         if (runHidden("netsh interface ip set address name=" + n + " static " + kTunAddr + " 255.255.255.0") != 0) { err = "Cannot set the TUN adapter address (error " + std::to_string(r) + ")"; stop(); return false; }
     }
     MIB_IPINTERFACE_ROW ir; InitializeIpInterfaceEntry(&ir); ir.Family = AF_INET; ir.InterfaceLuid = luid;
-    if (GetIpInterfaceEntry(&ir) == NO_ERROR) { ir.UseAutomaticMetric = FALSE; ir.Metric = 1; ir.SitePrefixLength = 0; SetIpInterfaceEntry(&ir); }
+    if (GetIpInterfaceEntry(&ir) == NO_ERROR) { ir.UseAutomaticMetric = FALSE; ir.Metric = 1; ir.SitePrefixLength = 0; ir.NlMtu = kTunMtu; SetIpInterfaceEntry(&ir); }
     {
         SOCKADDR_INET gw = v4(kTunGw); MIB_IPFORWARD_ROW2 made{}; DWORD e = 0;
         bool a = addRoute(luid, idx, v4("0.0.0.0"), 1, gw, 1, made, e); if (a) d.routes.push_back(made);
         bool b = a && addRoute(luid, idx, v4("128.0.0.0"), 1, gw, 1, made, e); if (b) d.routes.push_back(made);
         if (!a || !b) { err = "Cannot add the tunnel routes (error " + std::to_string(e) + ")"; stop(); return false; }
     }
-    { std::string n = std::string("\"") + kTunName + "\"";
-      if (runHidden("netsh interface ipv4 set dnsservers name=" + n + " source=static address=" + kTunAddr + " validate=no") != 0)
-          runHidden("netsh interface ip set dns name=" + n + " static " + kTunAddr + " validate=no"); }
+    setDnsServers(luid, kTunAddr);
 
     // 5. DNS forwarder on the TUN address
-    d.udp = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (!dns_) { auto c = client; dns_ = ajk::DnsProxy::make([c] { return c; }); }
+    d.dns = dns_; d.dns->warm();
+    d.udp = std::make_shared<Impl::DnsSock>();
+    d.udp->s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    { BOOL no = FALSE; DWORD ret = 0; WSAIoctl(d.udp->s, _WSAIOW(IOC_VENDOR, 12), &no, sizeof no, nullptr, 0, &ret, nullptr, nullptr); }   // an app that gave up waiting must not disturb the others' lookups
     sockaddr_in a{}; a.sin_family = AF_INET; a.sin_port = htons(53); inet_pton(AF_INET, kTunAddr, &a.sin_addr);
     bool bound = false;
-    for (int i = 0; i < 50 && !bound; i++) { if (bind(d.udp, (sockaddr*)&a, sizeof a) == 0) bound = true; else Sleep(100); }   // the address may need a moment
+    for (int i = 0; i < 250 && !bound; i++) { if (bind(d.udp->s, (sockaddr*)&a, sizeof a) == 0) bound = true; else Sleep(20); }   // the address may need a moment
     if (!bound) { err = "Cannot start the DNS forwarder on " + std::string(kTunAddr) + ":53 (port 53 is in use?)"; stop(); return false; }
     d.run = true;
     d.dnsThread = std::thread([&d] { d.dnsLoop(); });
-    runHidden("ipconfig /flushdns");
+    flushDns();
 
-    // 6. end-to-end test: a real request through the adapter. Better a clear error now than a "connected" tunnel that moves nothing.
-    bool passes = false;
-    for (int i = 0; i < 2 && !passes; i++) passes = trafficPasses(9000);
-    if (!passes) {
-        err = "The TUN adapter is up but no traffic passes through the tunnel. " + engine + " log (" + d.logPath + "): " + tailOf(d.logPath, 500);
-        stop(); return false;
-    }
+    // 6. end-to-end test. Quick: the caller does it with the VPN already up
+    if (!quick_ && !trafficOk(err)) { stop(); return false; }
     return true;
+}
+
+bool TunSession::trafficOk(std::string& err) {
+    Impl& d = *d_;
+    for (int i = 0; i < 2 && (i == 0 || d.run); i++) if (trafficPasses(9000)) return true;
+    err = "The TUN adapter is up but no traffic passes through the tunnel. " + std::string(hev_ ? "hev-socks5-tunnel" : "tun2socks") + " log (" + d.logPath + "): " + tailOf(d.logPath, 500);
+    return false;
 }
 
 // Cloudflare WARP: the PC's packets go through Wintun straight into WireGuard (core/warp.cpp) in this process; WireGuard's
@@ -601,11 +600,8 @@ bool TunSession::startWarp(std::shared_ptr<ajk::Client> client, int socksPort, c
         bool b = a && addRoute(luid, idx, v4("128.0.0.0"), 1, onLink, 1, made, e); if (b) d.routes.push_back(made);
         if (!a || !b) { err = "Cannot add the tunnel routes (error " + std::to_string(e) + ")"; stop(); return false; }
     }
-    { std::string n = std::string("\"") + kTunName + "\"";
-      if (runHidden("netsh interface ipv4 set dnsservers name=" + n + " source=static address=1.1.1.1 validate=no") != 0)
-          runHidden("netsh interface ip set dns name=" + n + " static 1.1.1.1 validate=no");
-      runHidden("netsh interface ipv4 add dnsservers name=" + n + " address=1.0.0.1 index=2 validate=no"); }
-    runHidden("ipconfig /flushdns");
+    setDnsServers(luid, "1.1.1.1", "1.0.0.1");
+    flushDns();
 
     // 4. end-to-end: a real request through the adapter and WARP
     bool passes = false;
@@ -634,6 +630,34 @@ void TunSession::refreshRoutes() {
         if (!bestRealRoute(ip, d.tunLuid, best)) continue;            // offline right now: the next change will try again
         if (addRoute(best.InterfaceLuid, best.InterfaceIndex, v4(ip.c_str()), 32, best.NextHop, 1, made, e)) { d.routes.push_back(made); d.bypassRows.push_back(made); }
     }
+}
+
+unsigned TunSession::realInterface() {
+    if (!d_ || !d_->run) return 0;
+    MIB_IPFORWARD_ROW2 best{};
+    return bestRealRoute("1.1.1.1", d_->tunLuid, best) ? (unsigned)best.InterfaceIndex : 0;
+}
+
+bool TunSession::switchServer(std::shared_ptr<ajk::Client> client, const std::map<std::string, std::vector<std::string>>& hosts, std::string& err) {
+    if (!d_ || warp_) { err = "not possible with WARP"; return false; }
+    Impl& d = *d_;
+    std::lock_guard<std::mutex> g(d.routeMu);
+    if (!d.run) { err = "stopped"; return false; }
+    for (auto& h : hosts) {
+        if (h.second.empty()) { err = "no address for the server"; return false; }
+        for (auto& ip : h.second) {
+            if (std::find(d.bypassIps.begin(), d.bypassIps.end(), ip) != d.bypassIps.end()) continue;
+            MIB_IPFORWARD_ROW2 best{}, made{}; DWORD e = 0;
+            if (!bestRealRoute(ip, d.tunLuid, best)) { err = "offline"; return false; }
+            if (!addRoute(best.InterfaceLuid, best.InterfaceIndex, v4(ip.c_str()), 32, best.NextHop, 1, made, e)) { err = "cannot add the bypass route (error " + std::to_string(e) + ")"; return false; }
+            d.routes.push_back(made); d.bypassRows.push_back(made); d.bypassIps.push_back(ip);
+        }
+        ajk::pinHost(h.first, h.second);
+        if (std::find(d.pinnedHosts.begin(), d.pinnedHosts.end(), h.first) == d.pinnedHosts.end()) d.pinnedHosts.push_back(h.first);
+    }
+    d.saveRoutes();
+    d.client = client;
+    return true;
 }
 
 bool TunSession::engineRunning(std::string& log) {
@@ -671,8 +695,9 @@ void TunSession::stop() {
     if (d.adapter) { d.wt.CloseAdapter(d.adapter); d.adapter = nullptr; }
     d.warp.reset();
     if (d.wt.dll) { FreeLibrary(d.wt.dll); d.wt.dll = nullptr; }
-    if (d.udp != INVALID_SOCKET) { closesocket(d.udp); d.udp = INVALID_SOCKET; }
+    if (d.udp) d.udp->close();
     if (d.dnsThread.joinable()) d.dnsThread.join();
+    d.udp.reset(); d.dns.reset();
     { std::lock_guard<std::mutex> g(d.routeMu);
       for (auto it = d.routes.rbegin(); it != d.routes.rend(); ++it) DeleteIpForwardEntry2(&*it);
       d.routes.clear(); d.bypassRows.clear(); }
@@ -683,6 +708,6 @@ void TunSession::stop() {
     for (auto& h : d.pinnedHosts) ajk::unpinHost(h);
     d.pinnedHosts.clear();
     d.client.reset();
-    if (d.proc == nullptr && !d.logPath.empty()) runHidden("ipconfig /flushdns");
+    if (d.proc == nullptr && !d.logPath.empty()) flushDns();
 }
 #endif

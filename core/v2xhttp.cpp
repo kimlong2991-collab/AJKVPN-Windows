@@ -155,6 +155,8 @@ public:
     }
     void shutdownWrite() override {}
     void setReadTimeout(int ms) override { timeoutMs_ = ms; }
+    bool alive() override { if (stopped()) return false; { std::lock_guard<std::mutex> l(m_); if (eof_) return false; } return !s_ || s_->alive(); }
+    void lowLatency() override { if (s_) s_->lowLatency(); }
     void close() override {
         if (h2_ && !closed_) {                                          // what was written just before goes out first
             std::unique_lock<std::mutex> l(fcm_);
@@ -220,7 +222,8 @@ private:
         if (len >= 0) hpLit(b, "content-length", std::to_string(len));
         hpLit(b, "user-agent", UA);
         uint8_t r[2]; randomBytes(r, 2);
-        size_t pad = 100 + (((size_t)r[0] << 8 | r[1]) % 901);                                  // Xray default xPaddingBytes 100-1000
+        // Xray default xPaddingBytes 100-1000. Small packets (games) use the short end: a 60-byte packet went up with ~550 bytes
+        size_t pad = 100 + (((size_t)r[0] << 8 | r[1]) % (len >= 0 && len <= 1500 ? 60 : 901));
         hpLit(b, "referer", "https://" + authority_ + pathq + (pathq.find('?') != std::string::npos ? "&" : "?") + "x_padding=" + std::string(pad, 'X'));
         return b;
     }
@@ -366,7 +369,7 @@ private:
                         if (!(flags & 1)) {
                             for (size_t i = 0; i + 6 <= pl.size(); i += 6) {
                                 int id = pl[i] << 8 | pl[i + 1]; long long val = rd32(pl.data() + i + 2);
-                                if (id == 0x3) { std::lock_guard<std::mutex> l(fcm_); c->maxInflight = (int)std::max<long long>(1, std::min<long long>(16, val - (c->down ? 1 : 0))); fc_.notify_all(); }
+                                if (id == 0x3) { std::lock_guard<std::mutex> l(fcm_); c->maxInflight = (int)std::max<long long>(1, std::min<long long>(64, val - (c->down ? 1 : 0))); fc_.notify_all(); }
                             }
                             Bytes ack; h2frame(ack, 4, 1, 0, nullptr, 0); sendRaw(c, ack);
                         }

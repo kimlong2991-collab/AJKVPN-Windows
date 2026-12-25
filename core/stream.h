@@ -19,6 +19,8 @@ public:
     virtual void write(const uint8_t* data, size_t n) = 0;
     // Safe from any thread; wakes blocked readers/writers.
     virtual void close() = 0;
+    virtual bool alive() { return true; }          // false: broken while it waited unused
+    virtual void lowLatency() {}                   // carries a game / a call (ISock::lowLatency)
 };
 using StreamPtr = std::shared_ptr<IStream>;
 

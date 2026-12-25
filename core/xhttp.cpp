@@ -1,6 +1,7 @@
 // XHTTP transport client. Wire format matches ajk/transport.py (XHTTPClientStream):
 //   downlink  GET  <path>/<sid>          -> one chunked 200 response that carries the server -> client bytes
-//   uplink    POST <path>/<sid>/<seq>    -> sequential bodies (one keep-alive connection, each answered 200)
+//   uplink    POST <path>/<sid>/<seq>    -> numbered bodies, each answered 200. The server puts them in order by their number, so
+//             several connections work together: one alone carries one POST per round trip, and a game's packets waited for that
 // <sid> = 16 hex chars chosen by the client. Optional TLS (security=tls). No proxy/payload (WS + None only).
 #include "net.h"
 #include "stream.h"
@@ -12,13 +13,16 @@
 #include <deque>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 namespace ajk {
 namespace {
 
 const size_t MAX_BUF = 1 << 20;          // downlink backpressure
 const size_t MAX_BATCH = 262144;         // uplink: small writes are merged up to this size
-const size_t MAX_QUEUE = 32;             // uplink: writes waiting for the POST loop
+const size_t MAX_QUEUE = 32;             // uplink: writes waiting for the POST loops
+const int UP_GAME = 4, UP_BULK = 3;      // upload connections: all at once for a game, more only for a real upload (a photo, a video)
+const size_t WIDE_AT = 24 << 10;
 
 // Small read buffer so chunk framing is not read one byte at a time (important with TLS).
 class BufReader {
@@ -67,12 +71,13 @@ public:
         while (!base_.empty() && base_.back() == '/') base_.pop_back();
         host_ = p_.hostHeader();
         down_ = std::thread([this] { downLoop(); });
-        up_ = std::thread([this] { upLoop(); });
+        std::lock_guard<std::mutex> lk(mu_);
+        widen(1);
     }
     ~XhttpStream() override {
         close();
         if (down_.joinable()) down_.join();
-        if (up_.joinable()) up_.join();
+        for (auto& t : ups_) if (t.joinable()) t.join();             // none is started after close()
     }
 
     bool readExact(uint8_t* b, size_t n) override {
@@ -98,7 +103,21 @@ public:
         while (upq_.size() >= MAX_QUEUE && !closed_ && !(eof_ && !err_.empty())) room_.wait(lk);
         if (closed_ || (eof_ && !err_.empty())) throw IoError(err_.empty() ? "connection closed" : err_);
         upq_.emplace_back(d, d + n);
+        if (upBytes_ < WIDE_AT && (upBytes_ += n) >= WIDE_AT) widen(UP_BULK);
         cv_.notify_all();
+    }
+    bool alive() override {
+        { std::lock_guard<std::mutex> lk(mu_); if (eof_ || closeReq_) return false; }
+        std::lock_guard<std::mutex> lk(sockMu_);
+        if (downSock_ && !downSock_->alive()) return false;
+        for (auto& s : upSocks_) if (!s->alive()) return false;
+        return true;
+    }
+    void lowLatency() override {
+        { std::lock_guard<std::mutex> lk(mu_); low_ = true; widen(UP_GAME); }
+        std::lock_guard<std::mutex> lk(sockMu_);
+        if (downSock_) downSock_->lowLatency();
+        for (auto& s : upSocks_) s->lowLatency();
     }
 
     void close() override {
@@ -112,28 +131,35 @@ public:
         // let the uplink flush what is pending (3 s at most), then cut everything
         {
             std::unique_lock<std::mutex> lk(mu_);
-            cv_.wait_for(lk, std::chrono::seconds(3), [this] { return upDone_; });
+            cv_.wait_for(lk, std::chrono::seconds(3), [this] { return upLive_ == 0; });
             closed_ = true;
             cv_.notify_all(); room_.notify_all();
         }
-        SockPtr a, b;
-        { std::lock_guard<std::mutex> lk(sockMu_); a = downSock_; b = upSock_; }
+        SockPtr a; std::vector<SockPtr> b;
+        { std::lock_guard<std::mutex> lk(sockMu_); a = downSock_; b = upSocks_; }
         if (a) a->close();
-        if (b) b->close();
+        for (auto& x : b) x->close();
     }
 
 private:
     Profile p_;
     std::string sid_, base_, host_;
-    std::thread down_, up_;
+    std::thread down_; std::vector<std::thread> ups_;
     std::mutex mu_, sockMu_;
     std::condition_variable cv_, room_;
     Bytes buf_; size_t off_ = 0;
     std::deque<Bytes> upq_;
-    bool eof_ = false, closeReq_ = false, upDone_ = false;
+    bool eof_ = false, closeReq_ = false, upClosing_ = false;
+    std::atomic<bool> low_{false};
+    std::chrono::steady_clock::time_point lastPost_{};
+    int upLive_ = 0; size_t upBytes_ = 0; unsigned long long upSeq_ = 0;
     std::atomic<bool> closed_{false};
     std::string err_;
-    SockPtr downSock_, upSock_;
+    SockPtr downSock_; std::vector<SockPtr> upSocks_;
+
+    void widen(int n) {                          // caller holds mu_
+        while ((int)ups_.size() < n && !closeReq_ && !eof_) { const bool first = ups_.empty(); upLive_++; ups_.emplace_back([this, first] { upLoop(first); }); }
+    }
 
     void fail(const std::string& why) {
         std::lock_guard<std::mutex> lk(mu_);
@@ -149,7 +175,8 @@ private:
         if (p_.isTls()) { s = tlsWrap(raw, p_.serverName(), p_.insecure, err); if (!s) return nullptr; }
         std::lock_guard<std::mutex> lk(sockMu_);
         if (closed_) { s->close(); err = "closed"; return nullptr; }
-        (down ? downSock_ : upSock_) = s;
+        if (down) downSock_ = s; else upSocks_.push_back(s);
+        if (low_) s->lowLatency();
         return s;
     }
 
@@ -188,50 +215,57 @@ private:
         eof_ = true; cv_.notify_all(); room_.notify_all();
     }
 
-    void upLoop() {
-        auto finish = [this] { std::lock_guard<std::mutex> lk(mu_); upDone_ = true; cv_.notify_all(); };
+    // The next POST: everything that waits (up to 256 KB), and its number. false = closing.
+    bool nextPost(Bytes& data, unsigned long long& seq) {
+        std::unique_lock<std::mutex> lk(mu_);
+        cv_.wait(lk, [this] { return !upq_.empty() || closed_ || upClosing_; });
+        // "connect to X" and the app's first bytes come a moment after each other: together in one POST they save a round trip
+        if (!low_ && !upClosing_ && upq_.size() == 1 && !upq_.front().empty() && upq_.front().size() < 512 && std::chrono::steady_clock::now() - lastPost_ > std::chrono::milliseconds(50)) {
+            cv_.wait_for(lk, std::chrono::milliseconds(5), [this] { return upq_.size() != 1 || upClosing_; });
+            cv_.wait(lk, [this] { return !upq_.empty() || closed_ || upClosing_; });
+        }
+        if (upClosing_ || upq_.empty()) return false;
+        lastPost_ = std::chrono::steady_clock::now();
+        data = std::move(upq_.front()); upq_.pop_front();
+        if (data.empty()) { upClosing_ = true; cv_.notify_all(); return false; }       // close marker
+        while (!upq_.empty() && !upq_.front().empty() && data.size() + upq_.front().size() <= MAX_BATCH) {
+            data.insert(data.end(), upq_.front().begin(), upq_.front().end()); upq_.pop_front();
+        }
+        seq = upSeq_++;
+        room_.notify_all();
+        return true;
+    }
+
+    void upLoop(bool first) {
         try {
             std::string err;
             SockPtr s = dial(false, err);
-            if (!s) { fail(err.empty() ? "XHTTP: cannot connect" : err); finish(); return; }
-            auto r = std::make_unique<BufReader>(s);
-            unsigned long long seq = 0;
-            bool closing = false, lastOne = false;                   // lastOne: the server ends this connection after its answer
-            // nginx / a CDN closes a connection after N requests (nginx: 1000) and a game needs that many in a few minutes:
-            // go on over a new connection, the session id in the path keeps the tunnel (and the game's UDP port) the same
+            if (!s && first) fail(err.empty() ? "XHTTP: cannot connect" : err);        // an extra one that did not open: the others carry on
+            auto r = s ? std::make_unique<BufReader>(s) : nullptr;
+            bool lastOne = false;                                    // the server ends this connection after its answer
+            // nginx / a CDN closes a connection after N requests (nginx: 1000) and a game needs that many in a few minutes, or after
+            // some idle time: go on over a new connection, the session id in the path keeps the tunnel (and the game's UDP port) the same
             auto redial = [&]() -> bool {
-                s->close(); s = dial(false, err);
+                s->close();
+                { std::lock_guard<std::mutex> lk(sockMu_); for (size_t i = 0; i < upSocks_.size(); i++) if (upSocks_[i] == s) { upSocks_.erase(upSocks_.begin() + (long)i); break; } }
+                s = dial(false, err);
                 if (!s) return false;
                 r = std::make_unique<BufReader>(s); lastOne = false;
                 return true;
             };
-            while (!closing) {
-                Bytes data;
-                {
-                    std::unique_lock<std::mutex> lk(mu_);
-                    cv_.wait(lk, [this] { return !upq_.empty() || closed_; });
-                    if (closed_ && upq_.empty()) break;
-                    data = std::move(upq_.front()); upq_.pop_front();
-                    if (data.empty()) break;                         // close marker
-                    while (!upq_.empty() && data.size() < MAX_BATCH) {   // batch small writes
-                        if (upq_.front().empty()) { closing = true; upq_.pop_front(); break; }
-                        data.insert(data.end(), upq_.front().begin(), upq_.front().end()); upq_.pop_front();
-                    }
-                    room_.notify_all();
-                }
+            Bytes data; unsigned long long seq = 0;
+            while (s && nextPost(data, seq)) {
                 std::string head = "POST " + base_ + "/" + sid_ + "/" + std::to_string(seq) + " HTTP/1.1\r\nHost: " + host_ +
                                    "\r\nContent-Type: application/octet-stream\r\nContent-Length: " + std::to_string(data.size()) + "\r\n\r\n";
                 Bytes req(head.begin(), head.end()); req.insert(req.end(), data.begin(), data.end());
-                if (lastOne && !redial()) { fail(err.empty() ? "XHTTP uplink: connection closed" : err); break; }
+                if ((lastOne || !s->alive()) && !redial()) { fail(err.empty() ? "XHTTP uplink: connection closed" : err); break; }
                 if (!s->writeAll(req.data(), req.size())) { fail("XHTTP uplink: connection closed"); break; }
-                seq++;
-                // answer: status line + headers (read with a 60 s patience), then drop the body
-                std::string line, status; long clen = 0; bool first = true;
-                s->setReadTimeout(60000);
-                bool ok = true;
+                // answer: status line + headers (read with a 20 s patience: a dead path hung for a minute), then drop the body
+                std::string line, status; long clen = 0; bool top = true, ok = true;
+                s->setReadTimeout(20000);
                 while (true) {
                     if (!r->readLine(line)) { ok = false; break; }
-                    if (first) { status = line; first = false; continue; }
+                    if (top) { status = line; top = false; continue; }
                     if (line.empty()) break;
                     std::string low = line; for (auto& c : low) c = (char)tolower((unsigned char)c);
                     if (low.compare(0, 15, "content-length:") == 0) clen = atol(line.c_str() + 15);
@@ -243,7 +277,7 @@ private:
                 if (clen > 0 && !r->skip((size_t)clen)) { fail("XHTTP uplink: connection closed"); break; }
             }
         } catch (const std::exception& e) { fail(e.what()); }
-        finish();
+        std::lock_guard<std::mutex> lk(mu_); upLive_--; cv_.notify_all();
     }
 };
 
@@ -264,6 +298,8 @@ public:
         if (!s_->writeAll(d, n)) throw IoError("httpupgrade closed");
     }
     void close() override { s_->close(); }
+    bool alive() override { return s_->alive(); }
+    void lowLatency() override { s_->lowLatency(); }
 private:
     SockPtr s_; std::mutex m_;
 };

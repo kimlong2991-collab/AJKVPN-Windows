@@ -53,6 +53,7 @@ public:
     void sendEof() override { send(nullptr, 0); }            // empty chunk = end of stream
     void awaitConnected() override {}
     void close() override { t_->close(); }
+    void lowLatency() override { t_->lowLatency(); }
     bool recv(Bytes& out) override {
         Bytes x;
         if (!started_) {

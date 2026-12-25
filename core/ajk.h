@@ -25,6 +25,8 @@ public:
     virtual bool recv(Bytes& out);
     virtual void awaitConnected();
     virtual void close();
+    virtual void lowLatency();                               // a game / a call runs on it
+    bool alive();                                            // false: broken while it waited unused
     void sendCommand(int cmd, const std::string& host, int port, int cc);
 protected:
     Tunnel() = default;   // SOCKS5 / VLESS
@@ -60,23 +62,37 @@ public:
     // Latency like a speed test shows it: one round trip on an OPEN connection (best of a few), after an end-to-end check.
     // Before, the whole setup (TCP + TLS + WebSocket + AJK login + the server's connect = 4-6 round trips) was timed.
     long latency(int timeoutMs);
-    // AJK-MUX (XTCP / XUDP): app connections share a few warm, pinged tunnels. Old servers are detected and used the old way.
+    // Ready connections: TCP + TLS + WebSocket / HTTPUpgrade / XHTTP / gRPC are done before an app asks, so a new connection
+    // costs no round trip of its own. Not for DNS tunnels, VDNS and SOCKS5 servers. Off for tests of a server.
+    void enablePool(bool on);
+    // Games / calls running now: fewer ready connections, no handshake bursts beside them.
+    void dropReady();                                               // they are probably dead (broke together with one that did)
+    void gameFlow(int plusMinus) { games_ += plusMinus; }
+    // AJK-MUX (XTCP / XUDP): not used by the app any more, only by the latency test and tests/mux_test.cpp.
     void setMux(bool on, int sessions);
     bool muxActive();
     // Network changed: mux tunnels and the VDNS tunnel belong to the old path, drop them now (connections on them fail at once).
     void resetConnections();
+    bool failing() const { return fails_ >= 3; }                    // several connections in a row did not come up
     ~Client();
 private:
     Profile p_;
-    std::atomic<int> cc_{1};
+    std::atomic<int> cc_{1}, fails_{0};
     std::mutex muxMu_;
     std::shared_ptr<MuxPool> mux_;
+    struct Pool;
+    std::shared_ptr<Pool> pool_;                                    // guarded by muxMu_
+    std::atomic<int> games_{0};
+    std::shared_ptr<Pool> pool();
+    SockPtr v2Transport();                                          // V2RAY up to the point where the VLESS / VMess request goes out
+    TunnelPtr v2Open(SockPtr s, const std::string& host, int port, int cmd);
     bool muxable() const;
     TunnelPtr channel();                 // AJK channel over this profile's transport, no command sent yet
     std::shared_ptr<MuxPool> muxPool();
     SockPtr dial(const std::string& wsKey, std::string& headFromPayload, std::string& keyUsed);
     SockPtr openWs();
     TunnelPtr open(const std::string& host, int port, int cmd);
+    TunnelPtr openIt(const std::string& host, int port, int cmd);
 };
 
 // Payload template renderer (Injector.java)

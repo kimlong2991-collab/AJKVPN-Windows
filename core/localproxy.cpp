@@ -1,4 +1,5 @@
 #include "localproxy.h"
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
@@ -8,12 +9,15 @@
 
 namespace ajk {
 
+std::atomic<int> LocalProxy::lingerMs{30000};
+
 bool LocalProxy::start(std::shared_ptr<Client> client, int port, std::string& err) {
     stop();
-    client_ = std::move(client);
+    { std::lock_guard<std::mutex> g(clientMu_); client_ = std::move(client); }
     if (!lis_.listen("127.0.0.1", port, err)) return false;
     running_ = true;
     std::weak_ptr<LocalProxy> weak = weak_from_this();
+    if (!weak.expired()) dns_ = DnsProxy::make([weak]() -> std::shared_ptr<Client> { auto p = weak.lock(); return p ? p->client() : nullptr; });
     const bool owned = !weak.expired();            // false only for a proxy on the stack (tests/ajk_cli)
     acceptor_ = std::thread([this, weak, owned] {
         while (running_) {
@@ -21,7 +25,7 @@ bool LocalProxy::start(std::shared_ptr<Client> client, int port, std::string& er
             if (!c) break;
             std::shared_ptr<LocalProxy> self = owned ? weak.lock() : nullptr;
             if ((owned && !self) || !running_) { c->close(); break; }
-            std::thread([this, self, c] { serve(c); }).detach();   // self keeps the proxy alive for this connection
+            try { std::thread([this, self, c] { serve(c); }).detach(); } catch (...) { c->close(); }   // self keeps the proxy alive for this connection
         }
     });
     return true;
@@ -43,20 +47,56 @@ void LocalProxy::stop() {
     }
     std::set<TunnelPtr> ts; std::set<SockPtr> cs;
     { std::lock_guard<std::mutex> g(liveMu_); ts = live_; cs = socks_; }
-    for (auto& t : ts) t->close();                 // blocked relays wake up and finish
+    if (dns_) dns_->stop();
+    for (auto& t : ts) std::thread([t] { t->close(); }).detach();      // all at once (an XHTTP one may wait 3 s to flush); blocked relays wake up
     for (auto& c : cs) c->close();
 }
 
-void LocalProxy::resetFlows() {
+void LocalProxy::resetFlows() { reopen(false); }
+void LocalProxy::reopen(bool otherServer) {
+    epoch_++;
     std::set<TunnelPtr> all;
     { std::lock_guard<std::mutex> g(liveMu_); all = live_; }
-    for (auto& t : all) t->close();
+    for (auto& t : all) std::thread([t] { t->close(); }).detach();     // all at once, not one after the other
+    if (dns_) dns_->reset(otherServer);
+}
+
+TunnelPtr LocalProxy::openNow(bool udp, const std::string& host, int port, const std::function<bool()>& stop) {
+    struct S { std::mutex m; std::condition_variable cv; bool done = false, left = false; TunnelPtr t; std::exception_ptr e; };
+    requests_++;
+    while (true) {
+        const unsigned epoch = epoch_;
+        auto c = client();
+        if (!c || !running_) throw IoError("stopped");
+        auto s = std::make_shared<S>();
+        std::thread([s, c, udp, host, port] {
+            TunnelPtr t; std::exception_ptr e;
+            try { t = udp ? c->openUdp(host, port) : c->openTcp(host, port); } catch (...) { e = std::current_exception(); }
+            { std::lock_guard<std::mutex> l(s->m); if (!s->left) { s->t = t; s->e = e; s->done = true; t.reset(); } }
+            s->cv.notify_all();
+            if (t) t->close();                         // nobody waits for it any more
+        }).detach();
+        std::unique_lock<std::mutex> l(s->m);
+        while (!s->done && epoch == epoch_ && running_ && !(stop && stop())) s->cv.wait_for(l, std::chrono::milliseconds(100));
+        if (s->done) { if (s->e) std::rethrow_exception(s->e); return s->t; }
+        s->left = true;
+        if (!running_ || (stop && stop())) throw IoError("stopped");
+    }
+}
+
+void LocalProxy::setClient(std::shared_ptr<Client> c) {
+    { std::lock_guard<std::mutex> g(clientMu_); client_.swap(c); }
+    reopen(true);
+    if (c) c->enablePool(false);                   // the old server's ready connections
 }
 
 void LocalProxy::relay(SockPtr c, TunnelPtr t) {
     active_++;
     { std::lock_guard<std::mutex> g(liveMu_); live_.insert(t); }
-    std::thread upThread([this, c, t] {
+    struct End { std::mutex m; std::condition_variable cv; bool over = false; std::atomic<int64_t> last{0}; } end;    // last: something came down
+    auto ms = [] { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
+    end.last = ms();
+    std::thread upThread([this, c, t, &end, &ms] {
         uint8_t buf[16384];
         try {
             while (true) {
@@ -65,18 +105,24 @@ void LocalProxy::relay(SockPtr c, TunnelPtr t) {
                 t->send(buf, (size_t)n); up_ += (uint64_t)n;
             }
             t->sendEof();
+            // The app has hung up. V2RAY has no way to tell the server, and a dead path never answers: such connections stayed for good.
+            std::unique_lock<std::mutex> l(end.m);
+            while (!end.over && ms() - end.last < lingerMs) end.cv.wait_for(l, std::chrono::milliseconds(std::min(1000, lingerMs / 4 + 1)));
+            if (!end.over) t->close();
         } catch (...) { t->close(); }
     });
     try {
         Bytes data;
         while (t->recv(data)) {
             if (!c->writeAll(data.data(), data.size())) break;
-            down_ += data.size();
+            down_ += data.size(); end.last = ms();
         }
         c->shutdownWrite();
     } catch (...) {}
     // the browser closes its side once it has what it needs; give the uplink a moment, then tear down
     c->close(); t->close();
+    { std::lock_guard<std::mutex> l(end.m); end.over = true; }
+    end.cv.notify_all();
     upThread.join();
     { std::lock_guard<std::mutex> g(liveMu_); live_.erase(t); }
     active_--;
@@ -86,19 +132,82 @@ static bool readN(ISock& s, uint8_t* b, size_t n) { return s.readFully(b, n); }
 
 namespace {
 int64_t nowMs() { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
-// One UDP destination. Its packets are sent by its own thread: a flow whose tunnel is slow, stuck or still connecting can
-// never hold up the others (before, one thread sent for all: a page's dead flow froze the game's packets too).
+const int64_t STALE_MS = 400;        // a game's packet that waited longer is dropped: a burst of old positions only makes new ones late
+const int TRIES = 3;
+// One UDP destination of an app. Its packets wait in its own queue, so a flow whose tunnel is slow, stuck or still connecting never
+// holds up the others.
 struct Flow {
-    std::mutex m; std::condition_variable cv; TunnelPtr t; std::deque<Bytes> q;
+    struct Item { Bytes d; int64_t at; };
+    std::mutex m; std::condition_variable cv; TunnelPtr t; std::deque<Item> q;
     std::atomic<bool> dead{false}, done{false}; std::thread th;
-    std::atomic<int64_t> last{nowMs()};                         // last packet either way (idle flows are closed)
-    void push(Bytes&& d) {                                      // full queue: the oldest goes, a late game packet is worthless
-        { std::lock_guard<std::mutex> g(m); if (q.size() >= 256) q.pop_front(); q.push_back(std::move(d)); }
-        last = nowMs(); cv.notify_one();
+    std::atomic<int64_t> last{nowMs()}, sent{nowMs()};          // last packet either way / from the app (idle flows are closed)
+    void push(Bytes&& d) {                                      // full queue: the oldest goes
+        const int64_t now = nowMs();
+        { std::lock_guard<std::mutex> g(m); if (q.size() >= 256) q.pop_front(); q.push_back({std::move(d), now}); }
+        last = now; sent = now; cv.notify_all();
     }
-    void end() { { std::lock_guard<std::mutex> g(m); dead = true; } cv.notify_all(); }   // returns at once; the flow's threads close the tunnel
-    void kill() { end(); TunnelPtr x; { std::lock_guard<std::mutex> g(m); x = t; } if (x) x->close(); if (th.joinable()) th.join(); }
+    void end() { TunnelPtr x; { std::lock_guard<std::mutex> g(m); dead = true; x = t; } cv.notify_all(); if (x) std::thread([x] { x->close(); }).detach(); }   // returns at once
+    void kill() { end(); if (th.joinable()) th.join(); }
+    // a pause that ends when the flow does
+    bool rest(int ms) { std::unique_lock<std::mutex> g(m); return !cv.wait_for(g, std::chrono::milliseconds(ms), [&] { return dead.load(); }); }
 };
+}
+
+// Opens the flow's tunnel, carries packets, and opens a new one when it breaks in the middle of a game. Before, one failed attempt
+// ended the flow and every following packet of the game started another attempt.
+void LocalProxy::flowLoop(UdpPtr u, void* flow, const Bytes& key, const std::string& host, int dport) {
+    Flow* f = (Flow*)flow;
+    const bool game = dport != 53;
+    std::shared_ptr<Client> counted;
+    if (game && (counted = client())) counted->gameFlow(1);
+    int wait = 0;
+    for (int fails = 0; fails < TRIES && !f->dead && running_;) {
+        if (wait && !f->rest(wait)) break;
+        TunnelPtr t;
+        try { t = openNow(true, host, dport, [f] { return f->dead.load(); }); }
+        catch (const std::exception& e) { fails++; wait = 300 * fails; if (fails == TRIES && !f->dead && onError) onError(e.what()); continue; }
+        { std::lock_guard<std::mutex> g(f->m); if (!f->dead) f->t = t; }
+        { std::lock_guard<std::mutex> g(liveMu_); live_.insert(t); }                            // a network change resets UDP flows too
+        if (game) t->lowLatency();
+        const int64_t ready = nowMs();                                                          // waiting for the tunnel to open does not make a packet old
+        std::atomic<bool> over{false}, got{false};
+        std::thread tx([&] {
+            try {
+                while (true) {
+                    Flow::Item it;
+                    {
+                        std::unique_lock<std::mutex> g(f->m);
+                        f->cv.wait(g, [&] { return f->dead || over || !f->q.empty(); });
+                        if (f->dead || over) break;
+                        it = std::move(f->q.front()); f->q.pop_front();
+                    }
+                    if (game && nowMs() - std::max(it.at, ready) > STALE_MS) continue;
+                    t->send(it.d.data(), it.d.size()); up_ += it.d.size();
+                }
+            } catch (...) {}
+            t->close();                                                                         // wakes the receive loop below
+        });
+        try {
+            Bytes in;
+            while (!f->dead && t->recv(in)) {
+                got = true;
+                Bytes out(key); out.insert(out.end(), in.begin(), in.end());
+                u->send(out.data(), out.size()); down_ += in.size();
+                f->last = nowMs();
+            }
+        } catch (...) {}
+        { std::lock_guard<std::mutex> g(f->m); over = true; f->t.reset(); }
+        f->cv.notify_all();
+        t->close(); tx.join();
+        { std::lock_guard<std::mutex> g(liveMu_); live_.erase(t); }
+        const int64_t lived = nowMs() - ready;
+        if (lived > 5000 || (got && lived > 1000)) { fails = 0; wait = 0; }                      // it worked: a new one now
+        else { fails++; wait = 20 * fails * fails; if (auto c = client()) c->dropReady(); }      // a ready connection that broke together with the last one: the others are no better
+        if (!game || nowMs() - f->sent > 3000) break;                                           // quiet: the next packet opens a new flow
+    }
+    if (counted) counted->gameFlow(-1);
+    f->end();
+    f->done = true;
 }
 
 void LocalProxy::udpAssociate(SockPtr c) {
@@ -136,14 +245,18 @@ void LocalProxy::udpAssociate(SockPtr c) {
             if (!alen || (size_t)n <= off || (size_t)n - off > 16384) continue;
             int dport = buf[off - 2] << 8 | buf[off - 1];
             if (dport != 53) {                                 // DNS always goes through
-                if (!udpOn_) continue;                         // UDP switched off: games / calls / QUIC dropped
-                if (dport == 443 && !allowQuic_) continue;     // drop QUIC so browsers stay on TCP (unless QUIC is allowed)
+                if (!udpOn_) continue;                         // UDP switched off: games / calls dropped
+                if (dport == 443) continue;                    // QUIC: browsers use TCP
             }
             std::string host;
             if (buf[3] == 3) host.assign(buf.begin() + 5, buf.begin() + 4 + alen);
             else if (buf[3] == 1) host = std::to_string(buf[4]) + "." + std::to_string(buf[5]) + "." + std::to_string(buf[6]) + "." + std::to_string(buf[7]);
             else continue;                                     // IPv6 is not tunnelled
             Bytes key(buf.begin(), buf.begin() + off), data(buf.begin() + off, buf.begin() + n);
+            if (dport == 53 && dns_) {                         // a lookup: the shared DNS tunnel and cache
+                dns_->query(data, [u, key](const Bytes& r) { Bytes out(key); out.insert(out.end(), r.begin(), r.end()); u->send(out.data(), out.size()); });
+                continue;
+            }
             auto it = flows.find(key);
             if (it != flows.end() && it->second->dead) { drop(it->second); flows.erase(it); it = flows.end(); }
             if (it != flows.end()) { it->second->push(std::move(data)); continue; }
@@ -151,42 +264,7 @@ void LocalProxy::udpAssociate(SockPtr c) {
             auto f = std::make_shared<Flow>();
             f->push(std::move(data));
             flows[key] = f;
-            f->th = std::thread([this, u, f, key, host, dport] {
-                TunnelPtr t; std::thread tx;
-                try {
-                    t = client_->openUdp(host, dport);
-                    { std::lock_guard<std::mutex> g(f->m); f->t = t; }
-                    { std::lock_guard<std::mutex> g(liveMu_); live_.insert(t); }        // a network change resets UDP flows too
-                    tx = std::thread([this, f, t] {
-                        try {
-                            while (true) {
-                                Bytes d;
-                                {
-                                    std::unique_lock<std::mutex> g(f->m);
-                                    f->cv.wait(g, [&] { return f->dead || !f->q.empty(); });
-                                    if (f->dead) break;
-                                    d = std::move(f->q.front()); f->q.pop_front();
-                                }
-                                t->send(d.data(), d.size()); up_ += d.size();
-                            }
-                        } catch (...) {}
-                        f->end(); t->close();                                           // wakes the receive loop below
-                    });
-                    Bytes in;
-                    while (t->recv(in)) {
-                        Bytes out(key);
-                        out.insert(out.end(), in.begin(), in.end());
-                        u->send(out.data(), out.size()); down_ += in.size();
-                        f->last = nowMs();
-                    }
-                } catch (const std::exception& e) { if (!f->dead && onError) onError(e.what()); }
-                f->end();
-                if (t) t->close();
-                if (tx.joinable()) tx.join();
-                if (t) { std::lock_guard<std::mutex> g(liveMu_); live_.erase(t); }
-                { std::lock_guard<std::mutex> g(f->m); f->t.reset(); }
-                f->done = true;
-            });
+            f->th = std::thread([this, u, f, key, host, dport] { flowLoop(u, f.get(), key, host, dport); });
         }
         for (auto& kv : flows) ended.push_back(kv.second);
         for (auto& f : ended) f->end();
@@ -260,8 +338,8 @@ void LocalProxy::handle(SockPtr c) {
 
         TunnelPtr t;
         try {
-            t = client_->openTcp(host, port);
-            t->awaitConnected();
+            // answered as soon as the request is on its way: waiting for the server's "connected" cost every connection one round trip
+            t = openNow(false, host, port);
         } catch (const std::exception& e) {
             if (socks) { const uint8_t r[10] = {5, 5, 0, 1, 0, 0, 0, 0, 0, 0}; c->writeAll(r, 10); }
             else { const char* r = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"; c->writeAll((const uint8_t*)r, strlen(r)); }

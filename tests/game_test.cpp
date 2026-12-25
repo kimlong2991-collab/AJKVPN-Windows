@@ -30,7 +30,6 @@ int main(int argc, char** argv) {
     }).detach();
     auto lp = std::make_shared<LocalProxy>(); std::string err; std::atomic<int> errors{0};
     lp->onError = [&](const std::string& e) { if (errors++ < 3) printf("flow error: %s\n", e.c_str()); };
-    lp->setAllowQuic(true);
     if (!lp->start(std::make_shared<Client>(Profile::parse(argv[1])), 0, err)) { printf("%s\n", err.c_str()); return 1; }
     int t = socket(AF_INET, SOCK_STREAM, 0); sockaddr_in a{}; a.sin_family = AF_INET; a.sin_port = htons(lp->port()); a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     if (connect(t, (sockaddr*)&a, sizeof a)) return 1;

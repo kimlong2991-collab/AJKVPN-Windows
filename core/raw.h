@@ -18,6 +18,7 @@ public:
     void sendEof() override { if (!ws_) c_->shutdownWrite(); }
     void awaitConnected() override {}                    // VLESS replies only with the first downlink data
     void close() override { c_->close(); }
+    void lowLatency() override { c_->lowLatency(); }
     bool recv(Bytes& out) override {
         if (!udp_) return stream(out);
         while (true) {

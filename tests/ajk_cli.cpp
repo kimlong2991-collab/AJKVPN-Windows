@@ -18,6 +18,7 @@ int main(int argc, char** argv) {
         LocalProxy lp; std::string err;
         lp.onError = [](const std::string& e) { std::fprintf(stderr, "flow error: %s\n", e.c_str()); };
         if (!lp.start(cl, port, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        cl->enablePool(true);
         std::printf("LISTEN %d\n", lp.port()); std::fflush(stdout);
         std::string line; std::getline(std::cin, line);       // run until stdin closes
         lp.stop();

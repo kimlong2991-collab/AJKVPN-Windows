@@ -62,6 +62,8 @@ public:
     void shutdownWrite() override { frame(0, 1, 1, {}); }
     void close() override { stop(); s_->close(); }
     void setReadTimeout(int ms) override { s_->setReadTimeout(ms); }
+    bool alive() override { return s_->alive(); }
+    void lowLatency() override { s_->lowLatency(); }
 private:
     static void be(Bytes& b, uint32_t v) { for (int i = 24; i >= 0; i -= 8) b.push_back((uint8_t)(v >> i)); }
     static uint32_t u32(const uint8_t* p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
@@ -136,6 +138,8 @@ public:
     bool readExact(uint8_t* b, size_t n) override { return s_->readFully(b, n); }
     void write(const uint8_t* d, size_t n) override { if (!s_->writeAll(d, n)) throw IoError("gRPC: connection closed"); }
     void close() override { s_->close(); }
+    bool alive() override { return s_->alive(); }
+    void lowLatency() override { s_->lowLatency(); }
 private:
     SockPtr s_;
 };

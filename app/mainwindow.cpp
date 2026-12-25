@@ -460,14 +460,15 @@ void MainWindow::paintStatus() {
 
 void MainWindow::renderStatus() {
     auto& st = Store::instance(); auto& v = VpnController::instance();
-    auto* sel = st.selected();
+    const bool on = v.state() == VpnController::Connected || v.state() == VpnController::Connecting;
+    auto* sel = on && st.find(v.activeId()) ? st.find(v.activeId()) : st.selected();      // the running one, like the phone
     serverName_->setTextFormat(Qt::RichText);
     serverName_->setText(sel ? Flags::toHtml(QString::fromStdString(sel->profile.name), 18) : L("No server selected").toHtmlEscaped());
     serverSub_->clear(); serverSub_->hide();   // footer shows only the server name: no IP:port and no transport label (ws, dns, dns2, xhttp)
     QString s;
     switch (v.state()) {
         case VpnController::Idle: s = "Not connected"; break;
-        case VpnController::Connecting: s = "Connecting…"; break;
+        case VpnController::Connecting: s = v.picking() ? "Finding the fastest server…" : "Connecting…"; break;
         case VpnController::Error: s = "Error · " + v.error(); break;
         case VpnController::Connected: {
             qint64 t = v.connectedSecs();
@@ -489,7 +490,7 @@ void MainWindow::updateTrayTip() {
     QString tip;
     switch (v.state()) {
         case VpnController::Idle: tip = L("Not connected"); break;
-        case VpnController::Connecting: tip = L("Connecting…"); break;
+        case VpnController::Connecting: tip = L(v.picking() ? "Finding the fastest server…" : "Connecting…"); break;
         case VpnController::Error: tip = L10n::t("Error · " + v.error()); break;
         case VpnController::Connected: {
             qint64 t = v.connectedSecs();

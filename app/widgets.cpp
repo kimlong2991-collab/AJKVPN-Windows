@@ -418,7 +418,7 @@ QRect ServerCard::iconRect(int i) const { return QRect(width() - 12 - 32 * (3 - 
 QRect ServerCard::pingRect() const {
     QFont f = font(); f.setPointSizeF(9); f.setBold(boldOk());
     QFontMetrics fm(f);
-    int left = selected_ ? 26 : 20, x = left;
+    int left = 20, x = left;
     QFont tf = font(); tf.setPointSizeF(8.5); QFontMetrics tm(tf);
     if (!locked_) x += tm.horizontalAdvance(type_) + 18 + 6;
     if (!group_.isEmpty()) { QFont gf = font(); gf.setPointSizeF(8.5); x += 14 + QFontMetrics(gf).horizontalAdvance(shortName(group_)) + 10; }
@@ -447,6 +447,16 @@ void ServerCard::mousePressEvent(QMouseEvent* e) {
 void ServerCard::mouseDoubleClickEvent(QMouseEvent* e) { if (!header_ && hit(e->pos()) < 0 && !notice_) emit doubleClicked(id_); }
 void ServerCard::contextMenuEvent(QContextMenuEvent* e) { emit menuRequested(id_, e->globalPos()); }
 
+// AnajakVPN theme: a light edge from the upper left, a reflection along the top.
+static void nightEdge(QPainter& g, const QRectF& r, const QPainterPath& path) {
+    QLinearGradient eg(r.topLeft(), r.bottomRight());
+    eg.setColorAt(0, QColor(255, 255, 255, 102)); eg.setColorAt(.35, QColor(255, 255, 255, 28)); eg.setColorAt(.65, QColor(255, 255, 255, 16)); eg.setColorAt(1, QColor(255, 255, 255, 61));
+    g.setPen(QPen(QBrush(eg), 1)); g.setBrush(Qt::NoBrush); g.drawPath(path);
+    const QPointF a(r.left() + r.width() * .08, r.top()), b(r.left() + r.width() * .92, r.top());
+    QLinearGradient tl(a, b); tl.setColorAt(0, QColor(255, 255, 255, 0)); tl.setColorAt(.5, QColor(255, 255, 255, 89)); tl.setColorAt(1, QColor(255, 255, 255, 0));
+    g.setPen(QPen(QBrush(tl), 1)); g.drawLine(a, b);
+}
+
 void ServerCard::paintEvent(QPaintEvent*) {
     if (alpha_ <= 0.003) return;
     QPainter g(this); g.setRenderHint(QPainter::Antialiasing);
@@ -461,26 +471,22 @@ void ServerCard::paintEvent(QPaintEvent*) {
         gl.setColorAt(0, Palette::mix(QColor(16, 18, 24), QColor(30, 34, 46), hoverAmt_)); gl.setColorAt(1, Palette::mix(QColor(26, 28, 36), QColor(38, 42, 56), hoverAmt_));
         g.fillPath(path, gl);
     } else g.fillPath(path, Palette::mix(pal.card, pal.card2, hoverAmt_ * 0.55));
-    if (selected_) {                                             // gradient wash like the phone cards
+    if (selected_) {                                             // like the phone (ServerAdapter.kt): a soft gradient, no outline, a marker on the edge
+        if (pal.night()) nightEdge(g, r, path);
         QLinearGradient gr(r.topLeft(), r.bottomRight());
-        QColor a = pal.a, b = pal.b; a.setAlphaF(pal.dark ? 0.30 : 0.20); b.setAlphaF(pal.dark ? 0.18 : 0.12);
+        QColor a = pal.a, b = pal.b; a.setAlphaF(0.18); b.setAlphaF(0.11);
         gr.setColorAt(0, a); gr.setColorAt(1, b);
         g.fillPath(path, gr);
-        g.setPen(QPen(pal.a, 1.4)); g.setBrush(Qt::NoBrush); g.drawPath(path);
-        QLinearGradient bar(r.left(), r.top(), r.left(), r.bottom()); bar.setColorAt(0, pal.a); bar.setColorAt(1, pal.b);
-        qreal bh = (r.height() - 40) * std::max(0.0, barAmt_), cy = r.center().y();
-        g.setPen(Qt::NoPen); g.setBrush(bar); g.drawRoundedRect(QRectF(r.left() + 7, cy - bh / 2, 4, bh), 2, 2);
-    } else if (pal.night()) {                                    // a light edge from the upper left, a reflection along the top
-        QLinearGradient eg(r.topLeft(), r.bottomRight());
-        eg.setColorAt(0, QColor(255, 255, 255, 102)); eg.setColorAt(.35, QColor(255, 255, 255, 28)); eg.setColorAt(.65, QColor(255, 255, 255, 16)); eg.setColorAt(1, QColor(255, 255, 255, 61));
-        g.setPen(QPen(QBrush(eg), 1)); g.setBrush(Qt::NoBrush); g.drawPath(path);
-        const QPointF a(r.left() + r.width() * .08, r.top()), b(r.left() + r.width() * .92, r.top());
-        QLinearGradient tl(a, b); tl.setColorAt(0, QColor(255, 255, 255, 0)); tl.setColorAt(.5, QColor(255, 255, 255, 89)); tl.setColorAt(1, QColor(255, 255, 255, 0));
-        g.setPen(QPen(QBrush(tl), 1)); g.drawLine(a, b);
+        const qreal bh = 30 * std::max(0.0, barAmt_), cy = r.center().y();                 // flat on the card's edge, round on the inner side
+        QLinearGradient bar(0, cy - bh / 2, 0, cy + bh / 2); bar.setColorAt(0, pal.a); bar.setColorAt(1, pal.b);
+        QPainterPath mark; mark.addRoundedRect(QRectF(r.left() - 5, cy - bh / 2, 10, bh), 5, std::min(5.0, bh / 2));
+        g.save(); g.setClipRect(QRectF(r.left(), r.top(), 5, r.height()), Qt::IntersectClip); g.fillPath(mark, bar); g.restore();
+    } else if (pal.night()) {
+        nightEdge(g, r, path);
     } else {
         QColor edge = pal.tx; edge.setAlphaF(pal.dark ? 0.07 : 0.10); g.setPen(QPen(edge, 1)); g.setBrush(Qt::NoBrush); g.drawPath(path);
     }
-    const int left = selected_ ? 26 : 20;
+    const int left = 20;                                         // the same for the selected one: the name does not move
     QFont f = font(); f.setPointSizeF(11.5); f.setBold(boldOk()); g.setFont(f);
     g.setPen((expired_ || notice_) ? kBad : pal.tx);
     int textRight = width() - 12 - 32 * (locked_ ? 1 : 3) - 6;

@@ -30,10 +30,8 @@ struct AppSettings {
     // first install: TUN mode on (the app runs as administrator) and the Windows system proxy off; an existing install keeps its choice
     bool setSystemProxy = false, startMinimized = false, closeToTray = true, autoConnect = false, startWithWindows = false, tunMode = true;
     int congestion = 1;              // 0 server default, 1 BBR, 2 CUBIC, 3 BBR v2, 4 BBR v3
-    bool mux = false;                // AJK-MUX (XTCP / XUDP): off, every app connection gets its own tunnel
-    int muxSessions = 4;             // parallel mux tunnels: 2, 4 or 8
-    bool quic = false;               // QUIC (UDP 443) through the tunnel instead of dropping it (follows udp)
-    bool udp = true;                 // UDP through the VPN: games, voice calls, QUIC. Off = DNS only
+    bool smart = false;              // Smart connect: the fastest working server, another one when it stops. Off until the user turns it on
+    bool udp = true;                 // UDP through the VPN: games, voice calls. Off = DNS only
     bool warp = false;               // Cloudflare WARP (TUN mode): PC -> server -> WARP, websites see a Cloudflare IP
     QString bypass = "localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.2*;172.30.*;172.31.*;192.168.*;<local>";
 };
@@ -72,6 +70,9 @@ public:
     struct Batch { Batch(); ~Batch(); };
     void notify();
     ImportResult importText(const QString& text, const QString& subId = QString(), qint64 defaultExp = 0, const QString& groupId = QString(), bool top = true);   // top: new imports go first (a subscription passes false and places them itself)
+    // A subscription update downloads every server anew. One that was in the list before (old) keeps its id and last ping: found by its
+    // settings, then by its name. A new id each time took the "selected" and "connected" marks away.
+    void keepIds(const QList<ServerEntry>& old, const QString& subId);
     QString exportAll() const;
     bool hasNewLinks(const QString& text) const;
     static QString newId();

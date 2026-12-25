@@ -29,9 +29,46 @@ dialogs = the phone's bottom sheets, card grid, tray icon).
   could be an old 3.x copy. build-windows.ps1 now reads AJKVPN.exe's imports (dumpbin), copies exactly those OpenSSL
   DLLs, and fails the build if any DLL the exe needs is not in the package - a broken installer is never produced.
 
-## UDP for games (Settings > "UDP: games, voice calls and QUIC through the VPN", on by default)
-- On: every UDP packet goes through the server - games, voice / video calls, and QUIC (UDP 443) too. AJK, VLESS and
-  VMess servers (SOCKS5 servers cannot carry UDP). Games need TUN mode: they ignore the Windows system proxy.
+## 1.3.12 - fast connect, internet comes back by itself (like Android 1.5.2 and iOS 1.4.27)
+- **Fast connect**: the VPN is up at once and the server is checked behind it (`VpnController::verify`, 3 tries on new connections). A server
+  that does not answer ends it with the reason, or Smart connect goes on with another one. DNS / VDNS servers and Cloudflare WARP still wait
+  for the server. TUN mode starts without route.exe, taskkill, netsh and ipconfig where Windows has a call for it (netsh stays for Windows
+  before 10 2004). If hev-socks5-tunnel moves nothing on a PC, tun2socks is used from then on until the app is closed.
+- **An ended V2RAY account** without TUN mode stayed "Connected" without internet: the check is a real web answer now, for every server type.
+- **Recovery** (`core/netguard.cpp`): after a network change, sleep, or when nothing comes back for 6 s, the server is asked for a real answer
+  until there is one, with new connections each time. Before, connections were cut once, and a second change within 3 s was ignored.
+- `dropConnections()` (`core/net.cpp`): a change also ends connects and TLS handshakes that still run on the old network. Known addresses are
+  used while the new network's DNS is not ready. A DNS tunnel that hangs while opening is replaced after 6 s.
+- Connections an app has left are closed after 30 s without an answer.
+- **Import** (clipboard, QR, new server) and **subscription updates** keep the selected and the connected server, and its latency. The hourly
+  update no longer opens the subscription's folder.
+- The selected card looks like on the phone: soft gradient, a marker on the left edge, no outline.
+- Test: `tests/recovery_test.cpp`.
+
+## 1.3.11 - Smart connect, fast connections, steady game ping (like Android 1.4.32 and iOS 1.4.26)
+- **Settings > Smart connect** (off on a new install). On: the Connect button, the tray menu and "Connect automatically on start" test
+  the servers with a real web request and take the fastest one that works. When it stops working later, the app goes on with another
+  server by itself; the VPN stays up meanwhile (TUN mode too; with Cloudflare WARP or VDNS it reconnects). A click on a server
+  connects to that server. If that one does not work, another is looked for. A server that failed is left out for 5 minutes. When no
+  server answers, nothing is changed: then it is the PC's own internet. DNS / VDNS servers are used only when nothing else works.
+  Code: `core/smart.cpp`, `VpnController::candidates / begin / replaceDead`, `TunSession::switchServer`.
+- **MTU 1420** for the TUN adapter, hev-socks5-tunnel and tun2socks (was 8500). Cloudflare WARP keeps its own 1280.
+- **New connections**: TCP + TLS + WebSocket / HTTPUpgrade / XHTTP / gRPC are done before an app asks (`Client::enablePool`), and the
+  app is answered at once instead of one round trip later. First byte on an 80 ms link (`tests/speed_test.cpp`): V2RAY TCP 162 -> 85 ms,
+  V2RAY WebSocket / HTTPUpgrade 243 -> 82 ms, AJK WebSocket / HTTPUpgrade 326 -> 83 ms, AJK XHTTP 244 -> 82 ms.
+- **DNS**: one open tunnel per resolver instead of a new one for each lookup, cache by TTL, equal questions asked once
+  (`core/dnsproxy.cpp`). A new name takes one round trip. HTTPS / SVCB records and AAAA are answered "no data" at once.
+- **Games**: a packet that waited more than 400 ms is dropped instead of delaying the new ones; a broken game connection is opened again
+  at once; AJK XHTTP uses 4 upload connections for a game (120 -> 90 ms on an 80 ms link). The ping cannot be lower than the
+  distance to the server.
+- **After a network change**: Windows reports it (`NotifyRouteChange2`), the tunnel is rebuilt after 1.5 s (was 6 - 9 s); also after sleep.
+  A dead path is noticed by keep-alives in 80 s at most (was minutes), TLS sessions are resumed.
+- **QUIC and Mux** are gone from the settings and texts. QUIC (UDP 443) is always refused: browsers use TCP at once.
+- Tests: `tests/speed_test.cpp`, `tests/smart_test.cpp` (no server needed).
+
+## UDP for games (Settings > "UDP: games and voice calls through the VPN", on by default)
+- On: UDP goes through the server - games, voice / video calls. AJK, VLESS and VMess servers (SOCKS5 servers cannot carry
+  UDP). QUIC (UDP 443) is refused. Games need TUN mode: they ignore the Windows system proxy.
 - Tuned for games: up to 512 UDP flows at once (was 128), flows idle for 3 min are closed (no pile-up over a long
   session), and in TUN mode a quiet UDP session is kept for 3 min (tun2socks' 1 min default cut pauses in a match).
 - Off: only DNS goes over UDP. Changing the switch while connected takes effect at once.
@@ -78,7 +115,7 @@ dialogs = the phone's bottom sheets, card grid, tray icon).
 
 ## 1.3.5 - hev-socks5-tunnel packet engine (TUN mode)
 - TUN mode now runs **hev-socks5-tunnel** (C + lwIP, MIT) instead of tun2socks: lower and steadier ping, less CPU per Mbps.
-  MTU 8500, 4 MB Wintun ring, SOCKS5 pipeline (no local round trips per new connection), UDP through UDP ASSOCIATE with a
+  MTU 1420 since 1.3.11 (was 8500), 4 MB Wintun ring, SOCKS5 pipeline (no local round trips per new connection), UDP through UDP ASSOCIATE with a
   1 MB receive buffer (games, calls), quiet UDP sessions kept 3 min with the gaming switch on. The engine runs at above
   normal priority. Built from source in CI (`scripts\build-hev-windows.ps1`).
 - tun2socks stays as automatic fallback: if hev cannot start or moves no traffic, the setup is redone with tun2socks

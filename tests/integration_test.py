@@ -44,7 +44,10 @@ def run(name, link, server_args):
         assert d.endswith(b"hello from backend"); s.close()
         # refused target
         s = socket.create_connection(("127.0.0.1", port)); s.sendall(b"\x05\x01\x00"); s.recv(2)
-        s.sendall(b"\x05\x01\x00\x01\x7f\x00\x00\x01" + struct.pack(">H", 1)); r = s.recv(10); assert r[1] != 0, "closed port must fail"; s.close()
+        s.sendall(b"\x05\x01\x00\x01\x7f\x00\x00\x01" + struct.pack(">H", 1)); s.settimeout(5); s.recv(10)   # answered before the server has connected ...
+        try: end = s.recv(10)
+        except ConnectionResetError: end = b""
+        assert end == b"", "closed port must fail"; s.close()   # ... so a refused target shows as a closed connection
         # 20 parallel
         errs = []
         def w():

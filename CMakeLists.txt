@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(AJKVPN VERSION 1.3.10 LANGUAGES CXX)
+project(AJKVPN VERSION 1.3.12 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
@@ -13,7 +13,7 @@ find_package(OpenSSL REQUIRED)          # TLS for the AJK transport (OpenSSL 3.x
 
 add_library(ajkcore STATIC
     core/crypto.cpp core/profile.cpp core/net.cpp core/ajk.cpp core/localproxy.cpp
-    core/xhttp.cpp core/dnstun.cpp core/lock.cpp core/vaycrypto.cpp core/vaydns.cpp core/v2xhttp.cpp core/mux.cpp core/warp.cpp)
+    core/xhttp.cpp core/dnstun.cpp core/lock.cpp core/vaycrypto.cpp core/vaydns.cpp core/v2xhttp.cpp core/mux.cpp core/warp.cpp core/dnsproxy.cpp core/smart.cpp core/netguard.cpp)
 target_include_directories(ajkcore PUBLIC core)
 target_compile_definitions(ajkcore PUBLIC AJK_WITH_TLS)
 # Your own L1 lock key (like ajkLockKey / ajkLockAad on the phone): cmake -DAJK_LOCK_KEY="my secret phrase" -DAJK_LOCK_AAD="MY-L1" [-DAJK_LOCK_LEGACY=0]

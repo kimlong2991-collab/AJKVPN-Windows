@@ -1,6 +1,7 @@
 // Local SOCKS5 + HTTP(S) proxy on 127.0.0.1 that relays every connection through an AJK tunnel.
 #pragma once
 #include "ajk.h"
+#include "dnsproxy.h"
 #include <atomic>
 #include <functional>
 #include <mutex>
@@ -19,24 +20,33 @@ public:
     void stop();
     int port() const { return lis_.port(); }
     bool running() const { return running_; }
-    uint64_t bytesUp() const { return up_; }
-    uint64_t bytesDown() const { return down_; }
+    uint64_t bytesUp() const { return up_ + (dns_ ? dns_->bytesUp() : 0); }
+    uint64_t bytesDown() const { return down_ + (dns_ ? dns_->bytesDown() : 0); }
     int activeFlows() const { return active_; }
+    static std::atomic<int> lingerMs;                        // how long a connection whose app hung up waits for the server (30 s)
     std::function<void(const std::string&)> onError;     // called from worker threads
-    // QUIC / HTTP3 (UDP 443) through the tunnel (XUDP over mux) instead of dropping it so browsers use TCP
-    void setAllowQuic(bool on) { allowQuic_ = on; }
-    // UDP through the tunnel (games, voice calls, QUIC). Off: only DNS (port 53); other UDP is dropped.
+    uint64_t requests() const { return requests_; }          // connections and UDP flows asked for by apps
+    // DNS lookups of the whole PC (TUN mode's DNS server and apps that ask a resolver themselves): one open tunnel, one cache
+    std::shared_ptr<DnsProxy> dns() const { return dns_; }
+    // Smart connect: the running proxy goes on with another server; app connections are closed, the apps reconnect at once.
+    void setClient(std::shared_ptr<Client> c);
+    std::shared_ptr<Client> client() const { std::lock_guard<std::mutex> g(clientMu_); return client_; }
+    // UDP through the tunnel (games, voice calls). Off: only DNS (port 53). QUIC (UDP 443) is always refused: carried inside
+    // TCP it is slower than plain TCP, and browsers use TCP at once.
     void setUdp(bool on) { udpOn_ = on; }
     // Network changed: every running connection rides on a tunnel socket of the OLD path that is dead but would only fail after
     // minutes. Close them now so the apps reconnect at once over the new network.
     void resetFlows();
 private:
+    void reopen(bool otherServer);
     Listener lis_;
-    std::shared_ptr<Client> client_;
+    std::shared_ptr<Client> client_; mutable std::mutex clientMu_;
+    std::shared_ptr<DnsProxy> dns_;
+    std::atomic<uint64_t> requests_{0};
+    std::atomic<unsigned> epoch_{0};                         // counts network / server changes
     std::atomic<bool> running_{false};
     std::atomic<uint64_t> up_{0}, down_{0};
     std::atomic<int> active_{0};
-    std::atomic<bool> allowQuic_{false};
     std::atomic<bool> udpOn_{true};
     std::mutex liveMu_;
     std::set<TunnelPtr> live_;
@@ -46,6 +56,10 @@ private:
     void handle(SockPtr c);
     void relay(SockPtr c, TunnelPtr t);
     void udpAssociate(SockPtr c);
+    // A tunnel for an app. When the network or the server changes while it is still being opened, it is opened again the new way
+    // at once: the app that waits for it notices nothing.
+    TunnelPtr openNow(bool udp, const std::string& host, int port, const std::function<bool()>& stop = nullptr);
+    void flowLoop(UdpPtr u, void* flow, const Bytes& key, const std::string& host, int dport);
 };
 
 }  // namespace ajk

@@ -97,14 +97,14 @@ void SubscriptionManager::fetchRoute(const QString& urlIn_, bool insecure, const
     QUrl url(u);
     if (!url.isValid() || url.scheme() != "https") { FetchOut o; o.error = "Enter a valid https:// subscription URL (plain http:// is not allowed)"; done(o); return; }
     QNetworkRequest rq(url);
-    rq.setRawHeader("User-Agent", "AJKVPN/1.3.10 (Windows)");
+    rq.setRawHeader("User-Agent", "AJKVPN/1.3.12 (Windows)");
     rq.setRawHeader("Accept", "text/plain, */*");
     rq.setRawHeader("x-hwid", st.deviceUuid.toUtf8());
     rq.setRawHeader("x-pubkey", QByteArray::fromStdString(ajk::lock::devicePublicKey()));          // the seller's script encrypts links (ajk://L2.…) to it
     rq.setRawHeader("x-device-os", "Windows");
     rq.setRawHeader("x-device-os-version", QSysInfo::productVersion().toUtf8());
     rq.setRawHeader("x-device-model", QSysInfo::machineHostName().toUtf8());
-    rq.setRawHeader("x-app-version", "1.3.10");
+    rq.setRawHeader("x-app-version", "1.3.12");
     rq.setTransferTimeout(20000);
     rq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     // HTTP/1.1 only: Qt 6 uses HTTP/2 by default, and a stream reset / GOAWAY from a CDN or panel ended the download at once
@@ -248,7 +248,6 @@ SubResult SubscriptionManager::applyFetched(SubscriptionInfo sub, bool isNew, co
     if (ajk::extractLinks(f.body.toStdString()).empty()) { res.error = "No ajk:// links in this subscription"; return res; }
     Store::Batch hold;
     if (sub.name.isEmpty()) sub.name = f.title.isEmpty() ? QString("Subscription") : f.title;
-    QString keepSelected; if (auto* cur = st.selected()) if (cur->subId == sub.id) keepSelected = QString::fromStdString(cur->profile.toLink(false));
     QList<ServerEntry> old; for (auto& e : st.servers) if (e.subId == sub.id) old.append(e);
     int at = 0; if (!isNew) for (int i = 0; i < st.servers.size(); i++) if (st.servers[i].subId == sub.id) { at = i; break; }
     for (int i = st.servers.size() - 1; i >= 0; i--) if (st.servers[i].subId == sub.id) st.servers.removeAt(i);
@@ -277,6 +276,7 @@ SubResult SubscriptionManager::applyFetched(SubscriptionInfo sub, bool isNew, co
         return res;
     }
     for (int i = 0; i < r.added && at < before; i++) st.servers.move(before + i, at + i);
+    st.keepIds(old, sub.id);
     if (createdGroup && isNew) st.groups.move(st.groups.size() - 1, 0);          // a new subscription folder is first in the bar
     sub.lastOk = nowSec();
     int notices = 0, mine = 0; qint64 maxExp = 0;
@@ -285,11 +285,10 @@ SubResult SubscriptionManager::applyFetched(SubscriptionInfo sub, bool isNew, co
     sub.expired = mine > 0 && notices == mine;
     sub.expire = f.expire > 0 ? f.expire : maxExp;       // end date: the script's header, else the latest date written in the links
     if (SubscriptionInfo* have = st.sub(sub.id)) *have = sub; else st.subs.append(sub);
-    if (!keepSelected.isEmpty()) for (auto& e : st.servers) if (e.subId == sub.id && QString::fromStdString(e.profile.toLink(false)) == keepSelected) { st.selectedId = e.id; break; }
     // the text entry "Subscription expired" is never the selected server while a real one exists
     auto* cur = st.find(st.selectedId);
     if (!cur || cur->profile.notice) { st.selectedId.clear(); for (auto& e : st.servers) if (!e.profile.notice) { st.selectedId = e.id; break; } if (st.selectedId.isEmpty() && !st.servers.isEmpty()) st.selectedId = st.servers.first().id; }
-    st.currentGroup = gid;                               // the folder opens, like the phone
+    if (isNew) st.currentGroup = gid;                    // a new folder opens; the hourly update leaves the open one alone
     st.save(); st.notify();
     res.added = r.added; res.removed = old.size(); res.invalid = r.invalid; res.wrongDevice = r.wrongDevice;
     res.expire = sub.expire; res.expired = sub.expired; res.encrypted = sub.encrypted;

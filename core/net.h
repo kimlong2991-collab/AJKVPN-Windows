@@ -18,6 +18,8 @@ public:
     virtual void shutdownWrite() = 0;
     virtual void close() = 0;                 // safe from any thread; wakes blocked readers
     virtual void setReadTimeout(int ms) = 0;  // 0 = none
+    virtual bool alive() { return true; }     // false: the peer has closed this idle connection already (nothing is read)
+    virtual void lowLatency() {}              // it carries a game / a call: small send buffer, a dead path is given up in seconds
     // read exactly n bytes
     bool readFully(uint8_t* buf, size_t n);
 };
@@ -31,6 +33,14 @@ std::vector<std::string> resolveV4(const std::string& host, std::string& err);
 // tunnel's own sockets never depend on DNS that itself runs through the tunnel, and always go to the addresses that bypass it.
 void pinHost(const std::string& host, const std::vector<std::string>& ips);
 void unpinHost(const std::string& host);
+bool isPinned(const std::string& host);
+// Another network: every connection to these hosts is ended now, also one that is still being opened (its socket belongs to the old
+// network and would only fail after a long time), and their addresses are looked up again. Other connections are left alone.
+void dropConnections(const std::vector<std::string>& hosts);
+int openConnections(const std::string& host);
+// While TUN mode is on, every new connection of this program would go into the tunnel, also a test of another server.
+// Connections to this host leave through the given network adapter instead (Windows: IP_UNICAST_IF). ifIndex 0 = normal again.
+void routeHostVia(const std::string& host, unsigned ifIndex);
 // TLS over a socket made by tcpConnect. Returns nullptr (and err) on failure; the raw socket is closed then.
 // tls12only: no TLS 1.3 (Cloudflare WARP's sign-up API refuses it).
 SockPtr tlsWrap(SockPtr raw, const std::string& sni, bool insecure, std::string& err, bool h2 = false, bool tls12only = false);

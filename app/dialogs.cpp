@@ -4,6 +4,8 @@
 #include "l10n.h"
 #include <QFileDialog>
 #include <QStandardPaths>
+#include <QGuiApplication>
+#include <QScreen>
 #include "sysproxy.h"
 #include "theme.h"
 #include "holiday.h"
@@ -265,7 +267,7 @@ void ServerEditDialog::save() {
         p.validate();
         auto& st = Store::instance();
         if (auto* e = st.find(id_)) { e->profile = p; e->pingMs = ServerEntry::PING_NONE; savedId_ = id_; st.save(); emit st.changed(); }
-        else savedId_ = st.add(p, true).id;
+        else savedId_ = st.add(p).id;                       // the selected / connected server stays
         accept();
     } catch (const std::exception& ex) { error_->setText(L10n::t(QString::fromUtf8(ex.what()))); error_->show(); }
 }
@@ -362,6 +364,7 @@ SettingsDialog::SettingsDialog(QWidget* parent) : QDialog(parent) {
     setWindowTitle(L10n::t("Settings")); setMinimumWidth(500); setModal(true); setAttribute(Qt::WA_DeleteOnClose); polishDialog(this);
     auto& st = Store::instance();
     auto* port = new QSpinBox; port->setRange(1024, 65535); port->setValue(st.settings.localPort); port->setButtonSymbols(QAbstractSpinBox::NoButtons);
+    auto* smart = new ToggleSwitch("Smart connect"); smart->setChecked(st.settings.smart);
     auto* sys = new ToggleSwitch("Set Windows system proxy while connected"); sys->setChecked(st.settings.setSystemProxy);
     auto* tun = new ToggleSwitch("TUN mode: tunnel the whole PC (the app runs as administrator; Wintun + hev-socks5-tunnel)"); tun->setChecked(st.settings.tunMode);
     auto* boot = new ToggleSwitch("Start with Windows"); boot->setChecked(st.settings.startWithWindows);
@@ -381,14 +384,23 @@ SettingsDialog::SettingsDialog(QWidget* parent) : QDialog(parent) {
     int ccSel = 1;
     for (int i = 0; i < 5; i++) if (kCcOrder[i] == st.settings.congestion) ccSel = i;
     auto* cc = new ChoiceRow("Congestion control", ccOpts, ccSel);
-    auto* udp = new ToggleSwitch("UDP: games, voice calls and QUIC through the VPN"); udp->setChecked(st.settings.udp);
+    auto* udp = new ToggleSwitch("UDP: games and voice calls through the VPN"); udp->setChecked(st.settings.udp);
     auto* warp = new ToggleSwitch("Cloudflare WARP: websites see a Cloudflare IP, higher ping (TUN mode only)"); warp->setChecked(st.settings.warp);
     auto* bypass = new QLineEdit(st.settings.bypass);
     connect(tun, &QCheckBox::toggled, this, [sys, warp](bool on) { if (on) sys->setChecked(false); sys->setEnabled(!on); warp->setEnabled(on); });     // TUN replaces the system proxy; WARP needs TUN
     if (tun->isChecked()) { sys->setChecked(false); sys->setEnabled(false); }
     warp->setEnabled(tun->isChecked());
-    auto* root = new QVBoxLayout(this); root->setContentsMargins(24, 22, 24, 20); root->setSpacing(12);
-    root->addWidget(mkLabel("Settings", "h2"));
+    // the options scroll when the screen is too low for all of them (1366 x 768 laptops): before, the texts were squeezed and cut
+    auto* outer = new QVBoxLayout(this); outer->setContentsMargins(24, 22, 8, 20); outer->setSpacing(12);
+    outer->addWidget(mkLabel("Settings", "h2"));
+    auto* area = new QScrollArea; area->setWidgetResizable(true); area->setFrameShape(QFrame::NoFrame); area->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    area->setStyleSheet("QScrollArea { background: transparent; border: none; }"); area->viewport()->setAutoFillBackground(false);
+    auto* page = new QWidget; page->setObjectName("settingsPage"); page->setStyleSheet("#settingsPage { background: transparent; }"); area->setWidget(page); outer->addWidget(area, 1);
+    auto* root = new QVBoxLayout(page); root->setContentsMargins(0, 0, 16, 0); root->setSpacing(12);
+    root->addWidget(smart);
+    { auto* note = mkLabel("", "muted"); note->setWordWrap(true); note->setStyleSheet("font-size: 8.5pt;"); root->addWidget(note);
+      auto show = [note](bool on) { note->setText(L10n::t(on ? "On · connects to the fastest working server, changes it when it stops" : "Off · connects to the server you select")); };
+      show(smart->isChecked()); connect(smart, &QCheckBox::toggled, note, show); }
     root->addWidget(field("Local proxy port (SOCKS5 + HTTP on 127.0.0.1)", port));
     root->addWidget(tun); root->addWidget(mkLabel("With TUN mode on, the Windows system proxy stays off: every app goes through the tunnel.", "muted")); root->addWidget(sys); root->addWidget(field("Addresses that skip the proxy", bypass));
     root->addWidget(cc);
@@ -400,15 +412,20 @@ SettingsDialog::SettingsDialog(QWidget* parent) : QDialog(parent) {
     { auto* note = mkLabel("PC -> your server -> Cloudflare WARP. Cloudflare's terms apply. Used from the next connect.", "muted");
       note->setWordWrap(true); note->setStyleSheet("font-size: 8.5pt;"); root->addWidget(note); }
     root->addWidget(boot); root->addWidget(mini); root->addWidget(tray); root->addWidget(autoc);
-    auto* bt = new QHBoxLayout; bt->addStretch(); auto* cancel = mkBtn("Cancel"); auto* ok = mkBtn("Save", "primary"); bt->addWidget(cancel); bt->addWidget(ok); root->addLayout(bt);
+    auto* bt = new QHBoxLayout; bt->addStretch(); auto* cancel = mkBtn("Cancel"); auto* ok = mkBtn("Save", "primary"); bt->addWidget(cancel); bt->addWidget(ok); bt->addSpacing(16); outer->addLayout(bt);
+    const int w = 540, pageW = w - 24 - 8;
+    page->ensurePolished(); root->activate();
+    const int want = (root->hasHeightForWidth() ? root->totalHeightForWidth(pageW) : page->sizeHint().height()) + 150;
+    const QScreen* scr = parent && parent->screen() ? parent->screen() : QGuiApplication::primaryScreen();
+    resize(w, std::min(want, scr ? scr->availableGeometry().height() - 60 : want));
     connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
     connect(ok, &QPushButton::clicked, this, [=] {
         auto& s = Store::instance();
         s.settings.localPort = port->value(); s.settings.tunMode = tun->isChecked(); s.settings.setSystemProxy = !s.settings.tunMode && sys->isChecked(); s.settings.startWithWindows = boot->isChecked();
         s.settings.startMinimized = mini->isChecked(); s.settings.closeToTray = tray->isChecked(); s.settings.autoConnect = autoc->isChecked();
         s.settings.congestion = kCcOrder[std::clamp(cc->selected(), 0, 4)]; s.settings.bypass = bypass->text().trimmed();
-        s.settings.mux = false;                            // no mux (one tunnel per connection)
-        s.settings.udp = udp->isChecked(); s.settings.quic = s.settings.udp;   // UDP on: QUIC (UDP 443) goes through too
+        s.settings.smart = smart->isChecked();
+        s.settings.udp = udp->isChecked();
         s.settings.warp = warp->isChecked();               // used from the next connect
         VpnController::instance().applyUdp(s.settings.udp);   // connected: takes effect at once
         SysProxy::setStartWithWindows(s.settings.startWithWindows, QApplication::applicationFilePath());
@@ -520,7 +537,7 @@ AboutDialog::AboutDialog(QWidget* parent) : QDialog(parent) {
     setWindowTitle(L10n::t("About")); setMinimumWidth(460); setModal(true); setAttribute(Qt::WA_DeleteOnClose); polishDialog(this);
     auto* root = new QVBoxLayout(this); root->setContentsMargins(26, 24, 26, 20); root->setSpacing(10);
     root->addWidget(mkLabel("AJKVPN for Windows", "title"));
-    root->addWidget(mkLabel("Version 1.3.10 · client for the AJK protocol (ajk:// links)", "muted"));
+    root->addWidget(mkLabel("Version 1.3.12 · client for the AJK protocol (ajk:// links)", "muted"));
     root->addWidget(mkLabel("Connects through your AJK server over WS, XHTTP, DNS or DNS2 (+ TLS, + HTTP proxy/payload), as a local SOCKS5/HTTP proxy or for the whole PC (TUN mode). Locked links (ajk://L1. / ajk://L2.) and subscription locks work like on the phone. Not audited; do not rely on it where your safety depends on it.", ""));
     root->addWidget(new HwidCard(Store::instance().deviceUuid));
     auto* docs = mkBtn("Developer docs — own subscription script, device limit, expiry, expired text, lock encryption", "ghost");
