@@ -8,6 +8,7 @@
 // Packet: mask( cid[8] pn[4] ) | AEAD( frames ). Every byte on the wire looks random.
 #pragma once
 #include "crypto.h"
+#include <algorithm>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>

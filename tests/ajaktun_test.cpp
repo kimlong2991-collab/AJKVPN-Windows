@@ -1,14 +1,18 @@
 // AJKTUN (core/ajaktun.cpp, core/tunplane.cpp) on a real TUN interface: the "apps" are threads in a network of their own that has nothing
 // but this interface, so the kernel's TCP is the other side. Linux, as root:   ajaktun_test "ajk://..." [quick]
 #include "../core/tunplane.h"
+#include <algorithm>
 #include <arpa/inet.h>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
 #include <net/if.h>
 #include <net/route.h>
 #include <linux/if_tun.h>
+#include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <sched.h>
@@ -16,6 +20,7 @@
 #include <sys/ioctl.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 using namespace ajk;
 using Clock = std::chrono::steady_clock;

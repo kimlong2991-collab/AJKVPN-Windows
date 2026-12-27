@@ -2,11 +2,14 @@
 //   udptype_test "ajk://SECRET@127.0.0.1:20000?type=udp&security=none&ports=20000-20199&obfs=KEY" [seconds]
 #include "../core/ajk.h"
 #include "../core/udplink.h"
+#include <algorithm>
 #include <arpa/inet.h>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <netinet/in.h>
 #include <sys/socket.h>
 #include <thread>
 #include <unistd.h>
