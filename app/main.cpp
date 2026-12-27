@@ -9,6 +9,7 @@
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QSysInfo>
+#include <QStyleFactory>
 #include <QThread>
 #include <QTimer>
 
@@ -32,9 +33,31 @@ static void allowTaskbarMessages() {
 }
 #endif
 
+#ifdef Q_OS_WIN
+// The real version, also inside a compatibility mode and without a manifest.
+static bool beforeWindows10() {
+    struct Info { ULONG size, major, minor, build, platform; WCHAR sp[128]; } v = {};      // RTL_OSVERSIONINFOW
+    v.size = sizeof v;
+    typedef LONG(WINAPI* Fn)(Info*);
+    HMODULE m = GetModuleHandleW(L"ntdll.dll");
+    Fn get = m ? reinterpret_cast<Fn>(reinterpret_cast<void*>(GetProcAddress(m, "RtlGetVersion"))) : nullptr;
+    return get && get(&v) == 0 && v.major < 10;
+}
+#endif
+
 int main(int argc, char** argv) {
+#ifdef Q_OS_WIN
+    // Windows 7 / 8 / 8.1: since 6.8 Qt draws text with DirectWrite functions that these do not have, and every text was invisible
+    // (icons and colours were there). The GDI engine, which Qt used before, draws it. Must be set before QApplication exists.
+    const bool oldWindows = beforeWindows10();
+    if (oldWindows && !qEnvironmentVariableIsSet("QT_QPA_PLATFORM")) qputenv("QT_QPA_PLATFORM", "windows:fontengine=gdi:nodirectwrite");
+#endif
     QApplication app(argc, argv);
-    app.setApplicationName("AJKVPN"); app.setOrganizationName("AJKVPN"); app.setApplicationVersion("1.3.12");
+#ifdef Q_OS_WIN
+    // ... and the few parts that the app does not paint itself look like on Windows 10 / 11, not like Aero glass or Windows 7 Classic
+    if (oldWindows) if (QStyle* s = QStyleFactory::create("Fusion")) app.setStyle(s);
+#endif
+    app.setApplicationName("AJKVPN"); app.setOrganizationName("AJKVPN"); app.setApplicationVersion("1.3.13");
     app.setQuitOnLastWindowClosed(false);
     QFont f = app.font(); f.setPointSizeF(10); app.setFont(f);
 

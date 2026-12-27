@@ -1,7 +1,7 @@
 ; Inno Setup script. Expects the deployed app folder in ..\dist\AJKVPN<Sfx> (scripts\build-windows.ps1 calls ISCC with:
-;   /DMyAppVersion=1.3.12 /DSfx=-win10   (or -win8, or empty for a plain build)
+;   /DMyAppVersion=1.3.13 /DSfx=-win10   (or -win8, or empty for a plain build)
 #ifndef MyAppVersion
-  #define MyAppVersion "1.3.12"
+  #define MyAppVersion "1.3.13"
 #endif
 #ifndef Sfx
   #define Sfx ""
@@ -52,6 +52,11 @@ Name: "autostart"; Description: "Start AJKVPN with &Windows (minimized to tray)"
 
 [Files]
 Source: "..\dist\AJKVPN{#Sfx}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[InstallDelete]
+; the packet engines of versions before 1.3.13 (AJKTUN is inside AJKVPN.exe)
+Type: files; Name: "{app}\hev-socks5-tunnel.exe"
+Type: files; Name: "{app}\tun2socks.exe"
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"; Tasks: startmenu

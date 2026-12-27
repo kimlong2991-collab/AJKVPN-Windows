@@ -120,6 +120,37 @@ std::string Profile::vayTargetHost() const {
     return splitHostPort(t, 53, h, p) ? h : std::string();
 }
 
+// Phones and web pages write the dash of a range in many ways.
+std::string plainDash(const std::string& s0) {
+    std::string s = trim(s0), o;
+    static const char* kinds[] = {"\xe2\x80\x90", "\xe2\x80\x91", "\xe2\x80\x92", "\xe2\x80\x93", "\xe2\x80\x94", "\xe2\x80\x95", "\xe2\x88\x92", "\xef\xbd\x9e", "\xef\xbc\x8d", "\xef\xb9\xa3"};
+    for (const char* k : kinds) for (size_t i; (i = s.find(k)) != std::string::npos;) s.replace(i, 3, "-");
+    for (char c : s) if (!isspace((unsigned char)c) && (unsigned char)c != 0xa0 && (unsigned char)c != 0xc2) o += c == '~' || c == ':' ? '-' : c;
+    return o;
+}
+static bool readRange(const std::string& ports, int& lo, int& hi) {
+    const std::string s = plainDash(ports); const size_t d = s.find('-');
+    auto num = [](const std::string& x, int& v) { if (x.empty() || x.size() > 5 || !std::all_of(x.begin(), x.end(), [](unsigned char c) { return isdigit(c); })) return false; v = std::stoi(x); return true; };
+    if (!num(s.substr(0, d), lo)) return false;
+    hi = lo;
+    if (d != std::string::npos && !num(s.substr(d + 1), hi)) return false;
+    return lo >= 1 && hi <= 65535 && hi >= lo;
+}
+void Profile::portRange(int& lo, int& hi) const { if (ports.empty() || !readRange(ports, lo, hi)) lo = hi = port; }
+// Empty, or a host name with at least one dot.
+static bool nameOk(const std::string& n) {
+    if (n.empty()) return true;
+    if (n.size() > 253) return false;
+    size_t labels = 0;
+    for (size_t p = 0; p <= n.size();) {
+        const size_t e = std::min(n.find('.', p), n.size());
+        const std::string x = n.substr(p, e - p);
+        if (x.empty() || x.front() == '-' || x.back() == '-' || !std::all_of(x.begin(), x.end(), [](unsigned char c) { return c < 128 && (isalnum(c) || c == '-'); })) return false;
+        labels++; p = e + 1;
+    }
+    return labels >= 2;
+}
+
 static bool validUuid(const std::string& s0) {
     std::string h; for (char c : trim(s0)) if (c != '-') h += c;
     return h.size() == 32 && std::all_of(h.begin(), h.end(), isHex);
@@ -153,10 +184,21 @@ void Profile::validate() {
         }
     } else resolver.clear();
     if (trim(address).empty()) throw LinkError("Address is empty");
+    if (isUdp()) {
+        if (security != "none") throw LinkError("UDP transport requires security None (it is always encrypted)");
+        obfs = trim(obfs); verify = trim(verify); sni.clear(); ports = plainDash(ports);
+        if (!nameOk(verify)) throw LinkError("Name to verify must be a host name like example.com");
+        if (!ports.empty()) {
+            int lo, hi;
+            if (!readRange(ports, lo, hi)) throw LinkError("Ports must be a range like 20000-20199");
+            ports = lo == hi ? std::to_string(lo) : std::to_string(lo) + "-" + std::to_string(hi);
+            port = lo;
+        }
+    } else { ports.clear(); obfs.clear(); verify.clear(); }
     if (port < 1 || port > 65535) throw LinkError("Port must be 1-65535");
     bool known = false;
-    for (const char* t : {"ws", "xhttp", "grpc", "httpupgrade", "dns", "dns2", "vaydns", "socks5", "v2ray"}) known = known || type == t;
-    if (!known) throw LinkError("Type must be ws, xhttp, grpc, httpupgrade, dns, dns2, vdns, socks5 or v2ray");
+    for (const char* t : {"ws", "xhttp", "grpc", "httpupgrade", "udp", "dns", "dns2", "vaydns", "socks5", "v2ray"}) known = known || type == t;
+    if (!known) throw LinkError("Type must be ws, xhttp, grpc, httpupgrade, udp, dns, dns2, vdns, socks5 or v2ray");
     if (type == "v2ray") {
         if (!validUuid(secret)) throw LinkError("V2RAY needs a UUID");
         if (proto != "vless" && proto != "vmess") throw LinkError("V2RAY protocol must be vless or vmess");
@@ -221,7 +263,11 @@ std::string Profile::toLink(bool compact) const {
     std::string s = "ajk://" + pctEncode(secret, "", false) + "@";
     s += address.find(':') != std::string::npos ? "[" + address + "]" : address;
     s += ":" + std::to_string(port) + "?type=" + type + "&security=" + security;
-    if (!isSocks5()) s += "&path=" + pctEncode(path, "", true);
+    if (isUdp()) {
+        if (!ports.empty()) s += "&ports=" + ports;
+        if (!obfs.empty()) s += "&obfs=" + pctEncode(obfs, "", true);
+        if (!verify.empty()) s += "&name-cert-verify=" + pctEncode(verify, "", true);
+    } else if (!isSocks5()) s += "&path=" + pctEncode(path, "", true);
     if (isDnsLike() || isVayDns()) s += "&dns_type=" + pctEncode(dnsType, "", true);
     if (isDns() && !resolver.empty()) s += "&resolver=" + pctEncode(resolver, "", true);
     if (!host.empty() && !isSocks5()) s += "&host=" + pctEncode(host, "", true);
@@ -347,6 +393,7 @@ Profile Profile::parse(const std::string& link) {
     p.host = get("host"); p.sni = get("sni"); p.hostcdn = get("hostcdn");
     p.resolver = trim(get("resolver")); p.proxy = trim(get("proxy")); p.payload = get("payload");
     if (flag(p.proxy)) { p.proxy = autoProxy(p.address); if (trim(p.payload).empty()) p.payload = autoPayload(p.address); }
+    p.ports = trim(get("ports")); p.obfs = trim(get("obfs")); p.verify = trim(get("name-cert-verify"));
     p.insecure = flag(get("insecure", "0"));
     p.lock = flag(get("lock", "0"));
     try { p.exp = m.count("exp") ? std::stoll(trim(m["exp"])) : 0; } catch (...) { p.exp = 0; }

@@ -67,6 +67,33 @@ private:
 };
 using UdpPtr = std::shared_ptr<UdpSock>;
 
+// All addresses of a host, IPv4 first (cached as for tcpConnect).
+std::vector<std::string> resolveAll(const std::string& host, std::string& err);
+// Nothing answers at its addresses: look them up again next time (a pinned one stays).
+void doubtHost(const std::string& host);
+
+struct NetAddr {                          // an IP address
+    bool v6 = false; uint8_t ip[16] = {0};
+    bool parse(const std::string& s);
+    bool operator==(const NetAddr& o) const;
+};
+// Unconnected UDP socket (server type UDP: one socket, many server ports). One thread receives, any may send.
+class UdpPort {
+public:
+    ~UdpPort();
+    // viaHost: takes the network adapter that routeHostVia() set for this host
+    static std::shared_ptr<UdpPort> open(bool v6, const std::string& viaHost, std::string& err);
+    bool sendTo(const NetAddr& to, int port, const uint8_t* d, size_t n);      // waits a moment when the send buffer is full
+    // >0 bytes, 0 = nothing within timeoutMs, <0 = closed
+    long recvFrom(uint8_t* buf, size_t n, int timeoutMs, NetAddr& from, int& port);
+    void close() { closed_ = true; }      // the receiving thread ends soon after; the socket goes with the last user
+private:
+    intptr_t fd_ = -1; bool v6_ = false;
+    std::atomic<bool> closed_{false};
+};
+// Our own address on the way to that one, empty without a network.
+std::string localAddrFor(const NetAddr& to, const std::string& viaHost);
+
 // listening socket for the local proxy
 class Listener {
 public:

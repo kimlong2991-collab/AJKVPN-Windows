@@ -26,14 +26,14 @@ public:
     QString savedId() const { return savedId_; }
 private:
     QString id_, savedId_, lastAddress_;
-    QLineEdit *name_, *address_, *secret_, *path_, *host_, *sni_, *proxy_, *hostcdn_, *resolver_;
+    QLineEdit *name_, *address_, *secret_, *path_, *host_, *sni_, *proxy_, *hostcdn_, *resolver_, *ports_, *obfs_, *verify_;
     QSpinBox* port_;
     QComboBox *type_, *security_, *dnsRec_;
     QString prevType_;
     QCheckBox *insecure_, *proxyOn_;
     QPlainTextEdit* payload_;
     QLabel *error_, *hostLabel_;
-    QWidget *proxyBox_, *tlsBox_, *dnsBox_, *addrField_;
+    QWidget *proxyBox_, *tlsBox_, *dnsBox_, *addrField_, *portField_, *securityField_, *udpBox_;
     QCheckBox* customDns_;
     void syncUi();
     void autoHost();

@@ -4,14 +4,18 @@
 #include "dnsproxy.h"
 #include <atomic>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <set>
 #include <thread>
+#include <vector>
 
 namespace ajk {
 
 // Always owned by a shared_ptr (make_shared): every connection thread holds a reference, so the proxy outlives the
 // threads that use it. Before, switching servers destroyed it while browser connections were still running -> crash.
+class UdpFlows;
+
 class LocalProxy : public std::enable_shared_from_this<LocalProxy> {
 public:
     ~LocalProxy() { stop(); }
@@ -36,8 +40,13 @@ public:
     void setUdp(bool on) { udpOn_ = on; }
     // Network changed: every running connection rides on a tunnel socket of the OLD path that is dead but would only fail after
     // minutes. Close them now so the apps reconnect at once over the new network.
+    // UDP server type: they go on over the new network, nothing is closed.
     void resetFlows();
+    // TUN mode (AJKTUN): one connection of an app, until it is over.
+    void serveApp(SockPtr c, const std::string& host, int port);
+    using UdpSink = std::function<void(const uint8_t* d, size_t n)>;                    // back to the app
 private:
+    friend class UdpFlows;
     void reopen(bool otherServer);
     Listener lis_;
     std::shared_ptr<Client> client_; mutable std::mutex clientMu_;
@@ -59,7 +68,20 @@ private:
     // A tunnel for an app. When the network or the server changes while it is still being opened, it is opened again the new way
     // at once: the app that waits for it notices nothing.
     TunnelPtr openNow(bool udp, const std::string& host, int port, const std::function<bool()>& stop = nullptr);
-    void flowLoop(UdpPtr u, void* flow, const Bytes& key, const std::string& host, int dport);
+    void flowLoop(const UdpSink& back, void* flow, const std::string& host, int dport);
+};
+
+// The UDP flows of the apps, one per app port and destination. Nothing in here waits for the network.
+class UdpFlows {
+public:
+    explicit UdpFlows(LocalProxy& p) : p_(p) {}
+    ~UdpFlows();
+    void packet(const Bytes& key, const std::string& host, int dport, Bytes&& d, const LocalProxy::UdpSink& back);
+    void sweep();                                                // every few seconds: ends flows that are idle for 3 min
+private:
+    LocalProxy& p_;
+    std::mutex m_; std::map<Bytes, std::shared_ptr<void>> flows_;
+    std::vector<std::shared_ptr<void>> ended_;                   // closed flows whose threads are still finishing: never waited for
 };
 
 }  // namespace ajk

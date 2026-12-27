@@ -90,7 +90,7 @@ ServerEditDialog::ServerEditDialog(QWidget* parent, const QString& id) : QDialog
     proxy_ = new QLineEdit(QString::fromStdString(p.proxy));
     port_ = new QSpinBox; port_->setRange(1, 65535); port_->setValue(p.port); port_->setButtonSymbols(QAbstractSpinBox::NoButtons);
     type_ = new QComboBox; type_->addItem(L("WS"), "ws"); type_->addItem(L("XHTTP"), "xhttp"); type_->addItem(L("DNS"), "dns"); type_->addItem(L("DNS2"), "dns2");
-    for (const char* t : {"grpc", "httpupgrade", "vaydns", "socks5", "v2ray"}) type_->addItem(t, t);     // same names as the phone
+    for (const char* t : {"grpc", "httpupgrade", "vaydns", "socks5", "v2ray", "udp"}) type_->addItem(t, t);     // same names as the phone
     dnsRec_ = new QComboBox; dnsRec_->addItem(L("TXT (default)"), "txt"); dnsRec_->addItem(L("DNSKEY (private)"), "dnskey"); dnsRec_->addItem(L("NULL (raw, fastest)"), "null");
     dnsRec_->setCurrentIndex(std::max(0, dnsRec_->findData(QString::fromStdString(p.dnsType))));
     resolver_ = new QLineEdit(QString::fromStdString(p.resolver)); resolver_->setPlaceholderText(L10n::t("custom DNS resolver: 1.1.1.1:53, tls://1.1.1.1:853 or https://dns.example/dns-query (VDNS)"));
@@ -108,12 +108,12 @@ ServerEditDialog::ServerEditDialog(QWidget* parent, const QString& id) : QDialog
     root->addWidget(mkLabel(windowTitle(), "h2"));
     root->addWidget(field("Name", name_));
     auto* ap = new QHBoxLayout; ap->setSpacing(10);
-    addrField_ = field("Address", address_); ap->addWidget(addrField_, 1); auto* pf = field("Port", port_); pf->setFixedWidth(100); ap->addWidget(pf);
+    addrField_ = field("Address", address_); ap->addWidget(addrField_, 1); portField_ = field("Port", port_); portField_->setFixedWidth(100); ap->addWidget(portField_);
     root->addLayout(ap);
     root->addWidget(field("Secret", secret_));
     auto* ts = new QHBoxLayout; ts->setSpacing(10);
     type_->setParent(this); type_->hide();
-    family_ = new QComboBox; family_->addItems({"AJK", "DNS", "SOCKS5", "V2RAY"}); network_ = new QComboBox;
+    family_ = new QComboBox; family_->addItems({"AJK", "DNS", "SOCKS5", "V2RAY", "UDP"}); network_ = new QComboBox;
     auto nets = [this](int f) {
         network_->clear();
         if (f == 0) { network_->addItem(L("WS"), "ws"); network_->addItem(L("XHTTP"), "xhttp"); network_->addItem(L("gRPC"), "grpc"); network_->addItem(L("HTTPUPGRADE"), "httpupgrade"); }
@@ -121,17 +121,24 @@ ServerEditDialog::ServerEditDialog(QWidget* parent, const QString& id) : QDialog
     };
     auto pick = [this] {
         int f = family_->currentIndex();
-        QString t = f == 2 ? "socks5" : f == 3 ? "v2ray" : network_->currentData().toString();
+        QString t = f == 2 ? "socks5" : f == 3 ? "v2ray" : f == 4 ? "udp" : network_->currentData().toString();
         netField_->setVisible(f < 2);
         type_->setCurrentIndex(type_->findData(t));
     };
-    int fam = p.type == "socks5" ? 2 : p.type == "v2ray" ? 3 : (p.isDnsLike() || p.type == "vaydns") ? 1 : 0;
+    int fam = p.type == "socks5" ? 2 : p.type == "v2ray" ? 3 : p.isUdp() ? 4 : (p.isDnsLike() || p.type == "vaydns") ? 1 : 0;
     family_->setCurrentIndex(fam); nets(fam);
     network_->setCurrentIndex(std::max(0, network_->findData(QString::fromStdString(p.type))));
     ts->addWidget(field("Transport", family_), 1); netField_ = field("Network", network_); netField_->setVisible(fam < 2); ts->addWidget(netField_, 1);
     connect(family_, &QComboBox::currentIndexChanged, this, [nets, pick](int f) { nets(f); pick(); });
-    connect(network_, &QComboBox::currentIndexChanged, this, [pick] { pick(); }); ts->addWidget(field("Security", security_), 1);
+    connect(network_, &QComboBox::currentIndexChanged, this, [pick] { pick(); }); securityField_ = field("Security", security_); ts->addWidget(securityField_, 1);
     root->addLayout(ts);
+    // UDP: a port range and the inbound's obfuscation password; always encrypted, so no TLS
+    ports_ = new QLineEdit(p.isUdp() ? QString::fromStdString(p.ports.empty() ? std::to_string(p.port) : p.ports) : QString("1-65535")); ports_->setPlaceholderText("1-65535");
+    obfs_ = new QLineEdit(QString::fromStdString(p.obfs)); obfs_->setPlaceholderText(L("from your server"));
+    verify_ = new QLineEdit(QString::fromStdString(p.verify)); verify_->setPlaceholderText(L("empty = not checked"));
+    udpBox_ = new QWidget; auto* ul = new QVBoxLayout(udpBox_); ul->setContentsMargins(0, 0, 0, 0); ul->setSpacing(10);
+    auto* ur = new QHBoxLayout; ur->setSpacing(10); ur->addWidget(field("UDP ports", ports_), 1); ur->addWidget(field("Obfuscation password", obfs_), 1); ul->addLayout(ur);
+    ul->addWidget(field("Name to verify (name-cert-verify)", verify_)); root->addWidget(udpBox_);
     proto_ = new QComboBox; proto_->addItem(L("VLESS"), "vless"); proto_->addItem(L("VMESS"), "vmess");
     v2net_ = new QComboBox; v2net_->addItem(L("TCP"), "tcp"); v2net_->addItem(L("WS"), "ws"); v2net_->addItem(L("gRPC"), "grpc"); v2net_->addItem(L("HTTPUPGRADE"), "httpupgrade"); v2net_->addItem(L("XHTTP"), "xhttp");
     proto_->setCurrentIndex(std::max(0, proto_->findData(QString::fromStdString(p.proto))));
@@ -226,13 +233,15 @@ void ServerEditDialog::syncUi() {
         }
     }
     v2Box_->setVisible(t == "v2ray"); pubField_->setVisible(t == "vaydns");
-    if (t == "socks5" && security_->currentIndex() != 0) security_->setCurrentIndex(0);
+    const bool udp = t == "udp";
+    udpBox_->setVisible(udp); portField_->setVisible(!udp); securityField_->setVisible(!udp);
+    if ((t == "socks5" || udp) && security_->currentIndex() != 0) security_->setCurrentIndex(0);
     if (dns) { if (security_->currentIndex() != 0) security_->setCurrentIndex(0); }
     security_->setEnabled(!dns && t != "socks5");                                   // "DNS transport requires security None"
     bool tls = security_->currentData().toString() == "tls";
     tlsBox_->setVisible(tls);
-    path_->parentWidget()->setVisible(!dns && t != "socks5");
-    host_->parentWidget()->setVisible(t != "socks5");
+    path_->parentWidget()->setVisible(!dns && t != "socks5" && !udp);
+    host_->parentWidget()->setVisible(t != "socks5" && !udp);
     dnsBox_->setVisible(dns);
     bool customOn = customDns_->isChecked();
     customDns_->setVisible(t == "dns" || t == "vaydns");                            // custom DNS: dns only, not dns2
@@ -261,6 +270,11 @@ void ServerEditDialog::save() {
         if (proxyOn_->isChecked()) { p.proxy = proxy_->text().trimmed().toStdString(); p.payload = payload_->toPlainText().toStdString(); p.hostcdn = hostcdn_->text().trimmed().toStdString(); }
         p.dnsType = dnsRec_->currentData().toString().toStdString();
         p.proto = proto_->currentData().toString().toStdString(); p.net = v2net_->currentData().toString().toStdString();
+        if (p.type == "udp") {
+            p.ports = ports_->text().trimmed().toStdString(); if (p.ports.empty()) p.ports = "1-65535";
+            p.obfs = obfs_->text().trimmed().toStdString(); p.verify = verify_->text().trimmed().toStdString();
+            p.host.clear(); p.path = "/ajk"; p.sni.clear();
+        }
         if (p.type == "vaydns") p.pubkey = pubkey_->text().trimmed().toStdString();
         p.resolver = ((p.type == "dns" || p.type == "vaydns") && customDns_->isChecked()) ? resolver_->text().trimmed().toStdString() : std::string();
         if (auto* e = Store::instance().find(id_)) { p.exp = e->profile.exp; p.bind = e->profile.bind; p.lock = e->profile.lock; p.notice = e->profile.notice; }
@@ -366,7 +380,7 @@ SettingsDialog::SettingsDialog(QWidget* parent) : QDialog(parent) {
     auto* port = new QSpinBox; port->setRange(1024, 65535); port->setValue(st.settings.localPort); port->setButtonSymbols(QAbstractSpinBox::NoButtons);
     auto* smart = new ToggleSwitch("Smart connect"); smart->setChecked(st.settings.smart);
     auto* sys = new ToggleSwitch("Set Windows system proxy while connected"); sys->setChecked(st.settings.setSystemProxy);
-    auto* tun = new ToggleSwitch("TUN mode: tunnel the whole PC (the app runs as administrator; Wintun + hev-socks5-tunnel)"); tun->setChecked(st.settings.tunMode);
+    auto* tun = new ToggleSwitch("TUN mode: tunnel the whole PC (the app runs as administrator; Wintun + AJKTUN)"); tun->setChecked(st.settings.tunMode);
     auto* boot = new ToggleSwitch("Start with Windows"); boot->setChecked(st.settings.startWithWindows);
     auto* mini = new ToggleSwitch("Start minimized to tray"); mini->setChecked(st.settings.startMinimized);
     auto* tray = new ToggleSwitch("Keep running in the tray when the window is closed"); tray->setChecked(st.settings.closeToTray);
@@ -491,13 +505,13 @@ ThemeDialog::ThemeDialog(QWidget* parent) : QDialog(parent) {
     auto* root = new QVBoxLayout(this); root->setContentsMargins(24, 22, 24, 20); root->setSpacing(14);
     root->addWidget(mkLabel("Theme", "h2"));
     root->addWidget(mkLabel("Special themes", "muted"));
-    auto* hol = new QHBoxLayout; hol->setSpacing(9);
+    auto* hol = new QGridLayout; hol->setSpacing(9); int k = 0;
     for (const auto& p : Themes::instance().all()) {
         if (!p.holiday()) continue;
         auto* s = new SceneSwatch(p, p.id == Themes::instance().selectedId(), this);
         QString id = p.id;
         s->onClick = [this, id] { Themes::instance().select(id); QTimer::singleShot(120, this, &QDialog::accept); };
-        hol->addWidget(s);
+        hol->addWidget(s, k / 4, k % 4); k++;
     }
     root->addLayout(hol);
     auto* fx = new ToggleSwitch("Moving effects: snow, fireworks, lanterns and flowers"); fx->setChecked(Themes::instance().effects());
@@ -537,8 +551,8 @@ AboutDialog::AboutDialog(QWidget* parent) : QDialog(parent) {
     setWindowTitle(L10n::t("About")); setMinimumWidth(460); setModal(true); setAttribute(Qt::WA_DeleteOnClose); polishDialog(this);
     auto* root = new QVBoxLayout(this); root->setContentsMargins(26, 24, 26, 20); root->setSpacing(10);
     root->addWidget(mkLabel("AJKVPN for Windows", "title"));
-    root->addWidget(mkLabel("Version 1.3.12 · client for the AJK protocol (ajk:// links)", "muted"));
-    root->addWidget(mkLabel("Connects through your AJK server over WS, XHTTP, DNS or DNS2 (+ TLS, + HTTP proxy/payload), as a local SOCKS5/HTTP proxy or for the whole PC (TUN mode). Locked links (ajk://L1. / ajk://L2.) and subscription locks work like on the phone. Not audited; do not rely on it where your safety depends on it.", ""));
+    root->addWidget(mkLabel("Version 1.3.13 · client for the AJK protocol (ajk:// links)", "muted"));
+    root->addWidget(mkLabel("Connects through your AJK server over WS, XHTTP, UDP, DNS or DNS2 (+ TLS, + HTTP proxy/payload), as a local SOCKS5/HTTP proxy or for the whole PC (TUN mode). Locked links (ajk://L1. / ajk://L2.) and subscription locks work like on the phone. Not audited; do not rely on it where your safety depends on it.", ""));
     root->addWidget(new HwidCard(Store::instance().deviceUuid));
     auto* docs = mkBtn("Developer docs — own subscription script, device limit, expiry, expired text, lock encryption", "ghost");
     connect(docs, &QPushButton::clicked, this, [this] { (new DocsDialog(this))->show(); });

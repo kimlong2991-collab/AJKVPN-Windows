@@ -92,6 +92,7 @@ async def handle(r, w):
                 d = await br.read(16384)
                 if not d: break
                 send(d); await w.drain()
+            ws.write(s2c.encrypt(nonce(tn[0]), b"\x00\x00", None)); tn[0] += 1      # the end, like the real server
             ws.w.write(bytes([0x88, 0]))   # close
         await asyncio.gather(up(), down(), return_exceptions=True)
     except (EOFError, asyncio.IncompleteReadError, ConnectionError): pass

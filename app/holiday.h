@@ -1,4 +1,4 @@
-// Living scenes of the holiday themes (Christmas, New Year, Chinese New Year, Khmer New Year, Water Festival) and the stars of the AnajakVPN theme, drawn in code like the phone
+// Living scenes of the Day and Night themes and the holiday themes (Christmas, New Year, Chinese New Year, Khmer New Year, Water Festival) and the stars of the AnajakVPN theme, drawn in code like the phone
 // app's HolidayArt.kt: a still background (sky, scene on the ground line, garland) in one pixmap, and small things moving over it.
 #pragma once
 #include <QElapsedTimer>
@@ -8,12 +8,13 @@
 #include <QString>
 #include <QTimer>
 #include <QWidget>
+#include <algorithm>
 #include <functional>
 #include <vector>
 
 class HolidayArt {
 public:
-    enum Kind { None, Christmas, NewYear, Chinese, Khmer, Water, Night };
+    enum Kind { None, Christmas, NewYear, Chinese, Khmer, Water, Day, Moon, Night };     // Moon = the Night theme, Night = AnajakVPN
     static Kind kindOf(const QString& themeId);
     explicit HolidayArt(Kind k) : kind_(k) {}
     Kind kind() const { return kind_; }
@@ -31,8 +32,8 @@ public:
 private:
     Kind kind_;
     double w_ = 0, h_ = 0, ground_ = 0, scale_ = 1, dpr_ = 1;      // w_, h_, ground_ in scene units (pixels / scale)
-    QPixmap still_;
-    std::vector<QPixmap> sprites_, boats_;
+    QPixmap still_, front_;                                         // front_: Day / Night, the land once more: clouds and balloons go behind it
+    std::vector<QPixmap> sprites_, boats_, clouds_;                 // clouds_: the cloud, then two hot-air balloons
     double travel_ = 0, last_ = 0;
 
     QPixmap canvas(double w, double h, const std::function<void(QPainter&)>& paint) const;
@@ -42,6 +43,15 @@ private:
     void pagodas(QPainter& g) const;
     void angkor(QPainter& g) const;
     void palace(QPainter& g) const;
+    void field(QPainter& g) const;
+    void lake(QPainter& g) const;
+    double lightY() const { return std::max(58.0, ground_ - 268); }       // where the sun and the moon stand
+    void picture(QPainter* g, QRegion* area, const QPixmap& pm, double x, double y, double w, double h, double alpha) const;
+    void daySky(QPainter* g, QRegion* area, double t) const;
+    void dayAir(QPainter* g, QRegion* area, double t) const;
+    void nightSky(QPainter* g, QRegion* area, double t) const;
+    void nightAir(QPainter* g, QRegion* area, double t) const;
+    void drift(QPainter* g, QRegion* area, double t, double alpha) const;
     void stars(QPainter* g, QRegion* area, double t) const;
     void river(QPainter* g, QRegion* area, double t) const;
     void garland(QPainter& g) const;

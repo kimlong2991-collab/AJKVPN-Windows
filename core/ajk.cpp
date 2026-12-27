@@ -5,6 +5,7 @@
 #include "vaydns.h"
 #include "smart.h"
 #include "mux.h"
+#include "udplink.h"
 #include <chrono>
 #include <cstring>
 #include <ctime>
@@ -44,7 +45,7 @@ static bool parseV6(const std::string& h, uint8_t* b) {
     return ajkPton6(h.c_str(), b);
 }
 
-static Bytes encodeCommand(int cmd, const std::string& host, int port, int cc) {
+Bytes encodeCommand(int cmd, const std::string& host, int port, int cc) {
     Bytes o; o.push_back(1); o.push_back((uint8_t)cmd);
     uint8_t ip4[4];
     if (parseIPv4(host, ip4)) { o.push_back(1); o.insert(o.end(), ip4, ip4 + 4); }
@@ -404,7 +405,9 @@ SockPtr Client::openWs() {
     } catch (...) { s->close(); throw; }
 }
 
-Client::Client(const Profile& p) : p_(p) { p_.validate(); }
+Client::Client(const Profile& p) : p_(p) { p_.validate(); if (p_.isUdp()) link_ = std::make_shared<udp::Link>(p_); }
+std::string Client::debugState() const { return link_ ? link_->state() : std::string(); }
+void Client::onQuiet(std::function<void()> f) { if (link_) link_->onQuiet(std::move(f)); }
 
 // ------------------------------------------------------------------ ready connections
 // Dials with a client of its own, so the threads never touch a Client that is being destroyed.
@@ -494,7 +497,7 @@ void Client::enablePool(bool on) {
     std::shared_ptr<Pool> old, now;
     {
         std::lock_guard<std::mutex> l(muxMu_);
-        if (on && (pool_ || !p_.unsupportedReason().empty() || p_.isDnsLike() || p_.isVayDns() || p_.isSocks5())) return;
+        if (on && (pool_ || !p_.unsupportedReason().empty() || p_.isDnsLike() || p_.isVayDns() || p_.isSocks5() || p_.isUdp())) return;
         old.swap(pool_);
         if (on) now = pool_ = std::make_shared<Pool>(p_);
     }
@@ -528,6 +531,7 @@ TunnelPtr Client::open(const std::string& host, int port, int cmd) {
 TunnelPtr Client::openIt(const std::string& host, int port, int cmd) {
     std::string why = p_.unsupportedReason();
     if (!why.empty()) throw IoError(why);
+    if (link_) return cmd == 2 ? link_->openUdp(host, port) : link_->openTcp(host, port);
     if (p_.isSocks5()) {
         if (cmd == 2) throw IoError("UDP through a SOCKS5 server is not supported yet");
         return openSocks5(p_, host, port);
@@ -564,9 +568,9 @@ TunnelPtr Client::channel() {
 }
 
 // ------------------------------------------------------------------ mux
-Client::~Client() { enablePool(false); std::shared_ptr<MuxPool> m; { std::lock_guard<std::mutex> l(muxMu_); m.swap(mux_); } }
+Client::~Client() { if (link_) link_->close(); enablePool(false); std::shared_ptr<MuxPool> m; { std::lock_guard<std::mutex> l(muxMu_); m.swap(mux_); } }
 
-bool Client::muxable() const { return !(p_.isSocks5() || p_.type == "v2ray" || p_.isVayDns()); }   // VDNS has its own smux
+bool Client::muxable() const { return !(p_.isSocks5() || p_.type == "v2ray" || p_.isVayDns() || p_.isUdp()); }   // VDNS has its own smux
 
 std::shared_ptr<MuxPool> Client::muxPool() { std::lock_guard<std::mutex> l(muxMu_); return mux_; }
 
@@ -587,6 +591,7 @@ void Client::setMux(bool on, int sessions) {
 }
 
 void Client::resetConnections() {
+    if (link_) { fails_ = 0; link_->moved(); return; }               // UDP: the connections of the apps go on over the new network
     if (!p_.isVayDns()) dropConnections(dialHosts(p_));              // also what is just being opened
     fails_ = 0;
     if (auto m = muxPool()) { m->killAll("network changed"); m->warm(); }
@@ -617,6 +622,7 @@ long Client::latency(int timeoutMs) {
         }
     }
     long full = probe("1.1.1.1", 443, timeoutMs);
+    if (link_) { const long ms = link_->rttMs(); return ms > 0 ? std::min(ms, full) : full; }      // as measured by the packets themselves
     if (!(p_.isDnsLike() || p_.isVayDns())) {               // a TCP connect is exactly one round trip
         const std::string h = p_.hasProxy() ? p_.proxyHost() : p_.address;
         const int port = p_.hasProxy() ? p_.proxyPort() : p_.port;
@@ -646,7 +652,7 @@ long Client::probe(const std::string& host, int port, int timeoutMs) {
     std::string failure;
     try { t->awaitConnected(); }
     catch (const IoError& e) {
-        failure = std::string(e.what()).find("closed") != std::string::npos ? "Server closed the connection (wrong secret, path, or PC clock?)"
+        failure = link_ ? std::string("Server did not answer in time (") + e.what() + ")" : std::string(e.what()).find("closed") != std::string::npos ? "Server closed the connection (wrong secret, path, or PC clock?)"
                                                                             : std::string("Server did not answer in time (") + e.what() + ")";
     }
     done = true; dog.join(); t->close();

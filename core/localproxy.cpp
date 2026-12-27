@@ -52,7 +52,7 @@ void LocalProxy::stop() {
     for (auto& c : cs) c->close();
 }
 
-void LocalProxy::resetFlows() { reopen(false); }
+void LocalProxy::resetFlows() { auto c = client(); if (!c || !c->survives()) reopen(false); }
 void LocalProxy::reopen(bool otherServer) {
     epoch_++;
     std::set<TunnelPtr> all;
@@ -155,7 +155,7 @@ struct Flow {
 
 // Opens the flow's tunnel, carries packets, and opens a new one when it breaks in the middle of a game. Before, one failed attempt
 // ended the flow and every following packet of the game started another attempt.
-void LocalProxy::flowLoop(UdpPtr u, void* flow, const Bytes& key, const std::string& host, int dport) {
+void LocalProxy::flowLoop(const UdpSink& back, void* flow, const std::string& host, int dport) {
     Flow* f = (Flow*)flow;
     const bool game = dport != 53;
     std::shared_ptr<Client> counted;
@@ -191,8 +191,7 @@ void LocalProxy::flowLoop(UdpPtr u, void* flow, const Bytes& key, const std::str
             Bytes in;
             while (!f->dead && t->recv(in)) {
                 got = true;
-                Bytes out(key); out.insert(out.end(), in.begin(), in.end());
-                u->send(out.data(), out.size()); down_ += in.size();
+                back(in.data(), in.size()); down_ += in.size();
                 f->last = nowMs();
             }
         } catch (...) {}
@@ -210,6 +209,58 @@ void LocalProxy::flowLoop(UdpPtr u, void* flow, const Bytes& key, const std::str
     f->done = true;
 }
 
+UdpFlows::~UdpFlows() {
+    std::vector<std::shared_ptr<void>> all;
+    { std::lock_guard<std::mutex> g(m_); for (auto& f : flows_) all.push_back(f.second); all.insert(all.end(), ended_.begin(), ended_.end()); flows_.clear(); ended_.clear(); }
+    for (auto& f : all) ((Flow*)f.get())->end();
+    for (auto& f : all) ((Flow*)f.get())->kill();
+}
+void UdpFlows::sweep() {
+    std::lock_guard<std::mutex> g(m_);
+    const int64_t now = nowMs();
+    for (auto it = flows_.begin(); it != flows_.end();) {
+        Flow* f = (Flow*)it->second.get();
+        if (f->dead || now - f->last > 180000) { f->end(); ended_.push_back(it->second); it = flows_.erase(it); } else ++it;       // a game keeps its flow busy; a closed page does not
+    }
+    for (size_t i = 0; i < ended_.size();) {
+        Flow* f = (Flow*)ended_[i].get();
+        if (f->done) { f->th.join(); ended_[i] = ended_.back(); ended_.pop_back(); } else i++;
+    }
+}
+void UdpFlows::packet(const Bytes& key, const std::string& host, int dport, Bytes&& d, const LocalProxy::UdpSink& back) {
+    if (d.empty() || d.size() > 16384) return;
+    if (dport == 53 && p_.dns_) {                                  // a lookup: the shared DNS tunnel and cache
+        p_.dns_->query(d, [back](const Bytes& r) { back(r.data(), r.size()); });
+        return;
+    }
+    if (!p_.running_ || dport == 443 || (dport != 53 && !p_.udpOn_)) return;      // QUIC: browsers use TCP. UDP switched off: games / calls dropped, DNS always goes through
+    std::lock_guard<std::mutex> g(m_);
+    auto it = flows_.find(key);
+    if (it != flows_.end()) {
+        Flow* f = (Flow*)it->second.get();
+        if (!f->dead) { f->push(std::move(d)); return; }
+        ended_.push_back(it->second); flows_.erase(it);
+    }
+    if (ended_.size() >= 512) return;
+    if (flows_.size() >= 256) {                                    // the longest unused one goes (peer to peer apps open hundreds)
+        auto old = flows_.begin();
+        for (auto i = flows_.begin(); i != flows_.end(); ++i) if (((Flow*)i->second.get())->last < ((Flow*)old->second.get())->last) old = i;
+        ((Flow*)old->second.get())->end(); ended_.push_back(old->second); flows_.erase(old);
+    }
+    auto f = std::make_shared<Flow>();
+    f->push(std::move(d));
+    LocalProxy* p = &p_; Flow* raw = f.get();
+    f->th = std::thread([p, raw, back, host, dport] { p->flowLoop(back, raw, host, dport); });
+    flows_[key] = f;
+}
+
+void LocalProxy::serveApp(SockPtr c, const std::string& host, int port) {
+    { std::lock_guard<std::mutex> g(liveMu_); if (!running_) { c->close(); return; } socks_.insert(c); }
+    try { relay(c, openNow(false, host, port)); }
+    catch (const std::exception& e) { c->close(); if (onError && running_) onError(e.what()); }
+    std::lock_guard<std::mutex> g(liveMu_); socks_.erase(c);
+}
+
 void LocalProxy::udpAssociate(SockPtr c) {
     int port = 0;
     UdpPtr u = UdpSock::bindLocal(port);
@@ -219,56 +270,24 @@ void LocalProxy::udpAssociate(SockPtr c) {
     c->setReadTimeout(0);
     active_++;
     std::thread pump([this, u] {
-        std::map<Bytes, std::shared_ptr<Flow>> flows;          // key = SOCKS5 UDP header (one per destination)
+        UdpFlows flows(*this);
         Bytes buf(65536);
         long n;
-        std::vector<std::shared_ptr<Flow>> ended;              // closed flows whose threads are still finishing: never waited for here
-        auto drop = [&ended](const std::shared_ptr<Flow>& f) { f->end(); ended.push_back(f); };
         int64_t sweep = nowMs();
         while (running_ && (n = u->recv(buf.data(), buf.size(), 500)) >= 0) {
-            // every 5 s: drop finished flows and ones idle for 3 min (a game keeps its flow busy; a closed page does not)
-            if (nowMs() - sweep > 5000) {
-                sweep = nowMs();
-                for (auto it = flows.begin(); it != flows.end();) {
-                    if (it->second->dead || sweep - it->second->last > 180000) { drop(it->second); it = flows.erase(it); }
-                    else ++it;
-                }
-                for (size_t i = 0; i < ended.size();) {
-                    if (ended[i]->done) { ended[i]->th.join(); ended[i] = ended.back(); ended.pop_back(); }
-                    else i++;
-                }
-            }
-            if (n == 0) continue;                              // recv timeout tick
-            if (n < 10 || buf[2] != 0) continue;
+            if (nowMs() - sweep > 5000) { sweep = nowMs(); flows.sweep(); }
+            if (n < 10 || buf[2] != 0) continue;               // or a recv timeout tick
             size_t alen = buf[3] == 1 ? 4 : buf[3] == 4 ? 16 : buf[3] == 3 ? 1 + (size_t)buf[4] : 0;
             size_t off = 4 + alen + 2;
-            if (!alen || (size_t)n <= off || (size_t)n - off > 16384) continue;
-            int dport = buf[off - 2] << 8 | buf[off - 1];
-            if (dport != 53) {                                 // DNS always goes through
-                if (!udpOn_) continue;                         // UDP switched off: games / calls dropped
-                if (dport == 443) continue;                    // QUIC: browsers use TCP
-            }
+            if (!alen || (size_t)n <= off) continue;
+            const int dport = buf[off - 2] << 8 | buf[off - 1];
             std::string host;
-            if (buf[3] == 3) host.assign(buf.begin() + 5, buf.begin() + 4 + alen);
+            if (buf[3] == 3) host.assign(buf.begin() + 5, buf.begin() + 4 + (long)alen);
             else if (buf[3] == 1) host = std::to_string(buf[4]) + "." + std::to_string(buf[5]) + "." + std::to_string(buf[6]) + "." + std::to_string(buf[7]);
             else continue;                                     // IPv6 is not tunnelled
-            Bytes key(buf.begin(), buf.begin() + off), data(buf.begin() + off, buf.begin() + n);
-            if (dport == 53 && dns_) {                         // a lookup: the shared DNS tunnel and cache
-                dns_->query(data, [u, key](const Bytes& r) { Bytes out(key); out.insert(out.end(), r.begin(), r.end()); u->send(out.data(), out.size()); });
-                continue;
-            }
-            auto it = flows.find(key);
-            if (it != flows.end() && it->second->dead) { drop(it->second); flows.erase(it); it = flows.end(); }
-            if (it != flows.end()) { it->second->push(std::move(data)); continue; }
-            if (flows.size() >= 512 || ended.size() >= 512) continue;
-            auto f = std::make_shared<Flow>();
-            f->push(std::move(data));
-            flows[key] = f;
-            f->th = std::thread([this, u, f, key, host, dport] { flowLoop(u, f.get(), key, host, dport); });
+            const Bytes key(buf.begin(), buf.begin() + (long)off);
+            flows.packet(key, host, dport, Bytes(buf.begin() + (long)off, buf.begin() + n), [u, key](const uint8_t* d, size_t k) { Bytes out(key); out.insert(out.end(), d, d + k); u->send(out.data(), out.size()); });
         }
-        for (auto& kv : flows) ended.push_back(kv.second);
-        for (auto& f : ended) f->end();
-        for (auto& f : ended) f->kill();
     });
     uint8_t b;
     while (c->read(&b, 1) > 0) {}                              // association lives as long as this TCP connection

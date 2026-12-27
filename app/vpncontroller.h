@@ -70,7 +70,7 @@ private:
     std::shared_ptr<std::atomic<bool>> verifying_;
     void verify(int attempt, const QString& id);
     void verifyFailed(int attempt, const QString& id, const QString& err, bool serverFault);
-    bool useTun2socks_ = false;                  // hev-socks5-tunnel moved nothing on this PC
+    void watchQuiet(const std::shared_ptr<ajk::Client>& c);
     QTimer netKick_;                             // Windows reported a route change: look now, not at the next 3 s step
     void* routeNotify_ = nullptr;
     void watchRoutes(bool on);

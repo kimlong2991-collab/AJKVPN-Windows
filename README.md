@@ -1,6 +1,6 @@
 # AJKVPN for Windows (C++ / Qt 6)
 
-Desktop port of the AJKVPN Android app: same `ajk://` links, same 17 themes (4 holiday themes), same server list / groups /
+Desktop port of the AJKVPN Android app: same `ajk://` links, same 21 themes (8 with a moving scene), same server list / groups /
 subscriptions / clipboard import, redesigned for a mouse-and-keyboard desktop (sidebar = the phone's drawer,
 dialogs = the phone's bottom sheets, card grid, tray icon).
 
@@ -23,6 +23,23 @@ dialogs = the phone's bottom sheets, card grid, tray icon).
 | Latency = real round trip on an open connection (like a speed test) | done |
 | Developer docs (About -> Developer docs), same API as the phone | done, `docs/sub.php` has the PHP example |
 | Full-device capture (TUN mode, Settings → "TUN mode") | reworked in 1.2.0, see below. TCP + UDP (AJK and VLESS; UDP 443 dropped; ICMP not tunnelled). Needs administrator; the app asks for UAC itself. Untested on Windows |
+
+## 1.3.13 - AJKTUN, UDP server type, Day and Night themes, text on Windows 7 / 8 (like Android 1.7.4 and iOS 1.4.30)
+- **Windows 7 / 8 / 8.1: all texts were invisible** (icons and buttons were there). Qt 6.8 draws text with DirectWrite functions that these
+  versions do not have. Below Windows 10 the app now starts Qt with its GDI text engine (`app/main.cpp`, `fontengine=gdi:nodirectwrite`;
+  a `QT_QPA_PLATFORM` of your own wins) and with the Fusion style, so the few parts that the app does not paint itself are flat like on
+  Windows 10 / 11.
+- **AJKTUN** (`core/ajaktun.cpp`, `core/tunplane.cpp`): our own TUN engine, the same as on Android, inside AJKVPN.exe. It reads the packets
+  from Wintun, ends the TCP connections itself (window scaling, SACK, repeats) and hands the data to the thread that encrypts it. hev-socks5-tunnel.exe and
+  tun2socks.exe, their processes, the local SOCKS5 hops and the DNS socket on port 53 are gone; so is LLVM from the build. DNS lookups are taken
+  out of the packets (the adapter's DNS server is 10.77.0.1). QUIC is refused at once, IPv6 too, ping is answered on the PC. Only `wintun.dll` is
+  still needed. The VPN server's own address is never carried, also when
+  Windows drops the route to it for a moment (no loop). Cloudflare WARP works as before. The installer removes the two old programs.
+- **UDP server type** (`core/udpsession.cpp`, `udpways.cpp`, `udplook.cpp`, `udplink.cpp`): Add server > Transport **UDP**, or links with `type=udp`
+  (`ports`, `obfs`, `name-cert-verify`). Needs rpanel 0.7.x. One encrypted session for all connections, every packet to another port of the
+  range, any range from 1 to 65535. A network change does not cut downloads and games. Nothing to set in Settings.
+- **Day and Night themes** with their moving scenes (`app/holiday.cpp`): first in Theme > Special themes.
+- Tests: `tests/ajaktun_test.cpp` (a real TUN interface, Linux as root), `tests/udptype_test.cpp` (with a link: against a real rpanel).
 
 ## Build fix: "libssl-4-x64.dll was not found"
 - GitHub now installs OpenSSL 4 (libssl-4-x64.dll), but packaging copied the first libssl-*-x64.dll it found, which
@@ -205,7 +222,7 @@ What changed, and why it was probably failing before:
 - The server address must have an IPv4 address in TUN mode.
 
 ## TUN mode files
-`scripts\build-hev-windows.ps1` builds `hev-socks5-tunnel.exe` and `scripts\fetch-tun-deps.ps1` downloads `tun2socks.exe` (fallback) and `wintun.dll` into `third_party\` (CMake copies them next to the exe; the build script and installer include them). Log: `%TEMP%\ajkvpn-tun2socks.log`.
+`scripts\fetch-tun-deps.ps1` downloads `wintun.dll` into `third_party\` (CMake copies it next to the exe; the build script and installer include it). The engine itself is part of AJKVPN.exe.
 
 ## Build locally
 Install Visual Studio 2022 or newer (C++), Qt 6.5.3 (MSVC 2019 64-bit; Qt 6.6+ needs Windows 10+, see below), OpenSSL 3 or 4 (64-bit, full installer), Inno Setup 6 (optional), then, from any terminal:

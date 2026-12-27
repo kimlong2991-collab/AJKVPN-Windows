@@ -11,7 +11,8 @@ struct LinkError : std::runtime_error { using std::runtime_error::runtime_error;
 struct Profile {
     std::string secret, address = "", type = "ws", security = "none", path = "/ajk", host, sni, hostcdn, proxy, payload,
                 resolver, dnsType = "txt", name = "AJK", bind,
-                proto = "vless", net = "tcp", pubkey;
+                proto = "vless", net = "tcp", pubkey,
+                ports, obfs, verify;                // UDP: "first-last", its key, the name the server must prove
     int port = 80;
     bool insecure = false, lock = false, notice = false;
     long long exp = 0;
@@ -21,6 +22,8 @@ struct Profile {
     bool isDns2() const { return type == "dns2"; }
     bool isDnsLike() const { return isDns() || isDns2(); }
     bool isVayDns() const { return type == "vaydns"; }          // "vdns" in the app and in links
+    bool isUdp() const { return type == "udp"; }                // real UDP to a port range of the server (core/udplink.h)
+    void portRange(int& lo, int& hi) const;                     // UDP: the server's ports; without a range only `port`
     bool isSocks5() const { return type == "socks5"; }
     bool isExpired() const;
     bool hasProxy() const;
@@ -50,6 +53,7 @@ struct Profile {
     static std::string autoPayload(const std::string& address);
 };
 
+std::string plainDash(const std::string& s);       // "10000–65535", "10000 ~ 65535", "10000:65535" -> "10000-65535"
 // Finds every ajk:// link in free text (one per line or separated by spaces).
 std::vector<std::string> extractLinks(const std::string& text);
 std::string pctDecode(const std::string& s, bool plusIsSpace);

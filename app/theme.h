@@ -1,4 +1,4 @@
-// 13 colour themes + 6 special themes: AnajakVPN and 5 holidays (same table as the phone app) with a 350 ms cross-fade.
+// 13 colour themes + 8 special themes with a scene: Day, Night, AnajakVPN and 5 holidays (same table as the phone app) with a 350 ms cross-fade.
 #pragma once
 #include <QColor>
 #include <QObject>
@@ -13,8 +13,8 @@ struct Palette {
     bool dark = true;
     // Text and icons on the a -> b gradient: dark on the bright gold of New Year / Chinese New Year / AnajakVPN, else white.
     QColor onAccent() const { return id == "newyear" || id == "chinese" || night() ? QColor("#3a1408") : QColor(255, 255, 255); }
-    bool holiday() const { return id == "christmas" || id == "newyear" || id == "chinese" || id == "khmer" || id == "waterfest" || night(); }   // has a scene (holiday.h)
-    // "AnajakVPN": the look of the AnajakVPN app - also glass cards, a glossy red / amber / green button, coloured menu icons and its font.
+    bool holiday() const { return id == "christmas" || id == "newyear" || id == "chinese" || id == "khmer" || id == "waterfest" || id == "day" || id == "night" || night(); }   // has a scene (holiday.h)
+    // "AnajakVPN" (not the Night theme, id "night"): the look of the AnajakVPN app - also glass cards, a glossy red / amber / green button, coloured menu icons and its font.
     bool night() const { return id == "anajak"; }
     // Icon of a menu entry: its own colour in the AnajakVPN theme, else the accent.
     QColor navColor(const QString& icon) const {
@@ -87,6 +87,8 @@ private:
         p("cloud", "Cloud", "#eef6ff", "#ffffff", "#e3effd", "#0f2a43", "#607b96", "#2563eb", "#06b6d4", false);
         p("peach", "Peach", "#fff4ee", "#ffffff", "#ffe9de", "#3b1f14", "#94705f", "#ff7a45", "#ff4d8d", false);
         p("mint", "Mint", "#eefaf4", "#ffffff", "#def5e9", "#12332a", "#5f8a78", "#10b981", "#06b6d4", false);
+        p("day", "Day", "#d6efff", "#ffffff", "#e8f3fd", "#12294a", "#486482", "#1d5be0", "#1a8fe0", false);
+        p("night", "Night", "#0d0926", "#1e1746", "#2a2160", "#f5f1ff", "#b0a6d8", "#8a63ff", "#b45cf5", true);
         p("anajak", "AnajakVPN", "#050507", "#14151b", "#1a202b", "#f2f5fa", "#8c95a8", "#f3b94d", "#ffd54a", true);
         p("christmas", "Christmas", "#0b1f2c", "#14323f", "#1c4353", "#f2f8fa", "#a3bec8", "#f0485d", "#f4694f", true);
         p("newyear", "New Year", "#0c0e26", "#191b40", "#252857", "#f6f3ff", "#a9a6d0", "#ffd36b", "#ff7ab8", true);

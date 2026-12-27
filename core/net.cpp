@@ -417,6 +417,74 @@ long UdpSock::recv(uint8_t* buf, size_t n, int timeoutMs) {
     return 0;               // transient errors (e.g. ICMP port unreachable) are not fatal for UDP
 }
 
+// ------------------------------------------------------------------ UDP server type
+std::vector<std::string> resolveAll(const std::string& host, std::string& err) { return resolve(lowerKey(host), err); }
+void doubtHost(const std::string& host) {
+    std::lock_guard<std::mutex> g(g_addrMu);
+    auto it = g_addr.find(lowerKey(host)); if (it != g_addr.end()) it->second.old = true;
+}
+bool NetAddr::parse(const std::string& s) {
+    v6 = false; memset(ip, 0, sizeof ip);
+    if (inet_pton(AF_INET, s.c_str(), ip) == 1) return true;
+    v6 = true;
+    return inet_pton(AF_INET6, s.c_str(), ip) == 1;
+}
+bool NetAddr::operator==(const NetAddr& o) const { return v6 == o.v6 && memcmp(ip, o.ip, v6 ? 16 : 4) == 0; }
+static int fillAddr(sockaddr_storage& ss, const NetAddr& a, int port) {
+    memset(&ss, 0, sizeof ss);
+    if (a.v6) { auto* x = (sockaddr_in6*)&ss; x->sin6_family = AF_INET6; x->sin6_port = htons((uint16_t)port); memcpy(&x->sin6_addr, a.ip, 16); return sizeof *x; }
+    auto* x = (sockaddr_in*)&ss; x->sin_family = AF_INET; x->sin_port = htons((uint16_t)port); memcpy(&x->sin_addr, a.ip, 4); return sizeof *x;
+}
+UdpPort::~UdpPort() { if (fd_ != -1) closeSock((sock_t)fd_); }
+std::shared_ptr<UdpPort> UdpPort::open(bool v6, const std::string& viaHost, std::string& err) {
+    sock_t s = ::socket(v6 ? AF_INET6 : AF_INET, SOCK_DGRAM, 0);
+    if (s == BADSOCK) { err = "no UDP socket (error " + std::to_string(lastErr()) + ")"; return nullptr; }
+    for (int n = 8 << 20; n >= 256 << 10 && setsockopt(s, SOL_SOCKET, SO_RCVBUF, (const char*)&n, sizeof n) != 0; n /= 2) {}
+    for (int n = 2 << 20; n >= 128 << 10 && setsockopt(s, SOL_SOCKET, SO_SNDBUF, (const char*)&n, sizeof n) != 0; n /= 2) {}
+#if defined(_WIN32)
+    { BOOL no = FALSE; DWORD ret = 0; WSAIoctl(s, _WSAIOW(IOC_VENDOR, 12), &no, sizeof no, nullptr, 0, &ret, nullptr, nullptr); }   // a closed server port must not stop the socket
+#endif
+    if (!v6) useAdapter(s, viaOf(lowerKey(viaHost)));
+    sockaddr_storage ss; NetAddr any; any.v6 = v6;
+    if (::bind(s, (sockaddr*)&ss, (socklen_t)fillAddr(ss, any, 0)) != 0) { err = "no UDP port (error " + std::to_string(lastErr()) + ")"; closeSock(s); return nullptr; }
+    setNonBlock(s, true);
+    auto u = std::make_shared<UdpPort>();
+    u->fd_ = (intptr_t)s; u->v6_ = v6;
+    return u;
+}
+bool UdpPort::sendTo(const NetAddr& to, int port, const uint8_t* d, size_t n) {
+    if (closed_ || to.v6 != v6_) return false;
+    sockaddr_storage ss; const int len = fillAddr(ss, to, port);
+    for (int i = 0; i < 3; i++) {
+        if (::sendto((sock_t)fd_, (const char*)d, (int)n, SEND_FLAGS, (sockaddr*)&ss, (socklen_t)len) == (long)n) return true;
+        if (!WOULDBLOCK(lastErr())) return false;                      // no network right now: the repeats go on until there is one
+        pollFd((sock_t)fd_, POLLOUT_, 20);
+    }
+    return false;
+}
+long UdpPort::recvFrom(uint8_t* buf, size_t n, int timeoutMs, NetAddr& from, int& port) {
+    if (closed_) return -1;
+    if (timeoutMs > 0 && pollFd((sock_t)fd_, POLLIN_, timeoutMs) <= 0) return closed_ ? -1 : 0;
+    sockaddr_storage ss; socklen_t l = sizeof ss;
+    const long r = ::recvfrom((sock_t)fd_, (char*)buf, (int)n, 0, (sockaddr*)&ss, &l);
+    if (closed_) return -1;
+    if (r <= 0) return 0;
+    from.v6 = ss.ss_family == AF_INET6;
+    if (from.v6) { memcpy(from.ip, &((sockaddr_in6*)&ss)->sin6_addr, 16); port = ntohs(((sockaddr_in6*)&ss)->sin6_port); }
+    else { memcpy(from.ip, &((sockaddr_in*)&ss)->sin_addr, 4); port = ntohs(((sockaddr_in*)&ss)->sin_port); }
+    return r;
+}
+std::string localAddrFor(const NetAddr& to, const std::string& viaHost) {
+    sock_t s = ::socket(to.v6 ? AF_INET6 : AF_INET, SOCK_DGRAM, 0);
+    if (s == BADSOCK) return "";
+    if (!to.v6) useAdapter(s, viaOf(lowerKey(viaHost)));
+    sockaddr_storage ss; std::string r; socklen_t l = sizeof ss; char b[INET6_ADDRSTRLEN] = {0};
+    if (::connect(s, (sockaddr*)&ss, (socklen_t)fillAddr(ss, to, 443)) == 0 && getsockname(s, (sockaddr*)&ss, &l) == 0
+        && inet_ntop(to.v6 ? AF_INET6 : AF_INET, to.v6 ? (void*)&((sockaddr_in6*)&ss)->sin6_addr : (void*)&((sockaddr_in*)&ss)->sin_addr, b, sizeof b)) r = b;
+    closeSock(s);
+    return r;
+}
+
 // ------------------------------------------------------------------ listener
 Listener::~Listener() { close(); }
 bool Listener::listen(const std::string& addr, int port, std::string& err) {

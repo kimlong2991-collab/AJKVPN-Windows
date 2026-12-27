@@ -49,6 +49,7 @@ private:
 using TunnelPtr = std::shared_ptr<Tunnel>;
 
 class MuxPool;
+namespace udp { class Link; }
 
 class Client {
 public:
@@ -73,10 +74,15 @@ public:
     bool muxActive();
     // Network changed: mux tunnels and the VDNS tunnel belong to the old path, drop them now (connections on them fail at once).
     void resetConnections();
+    // UDP server type: open connections of the apps survive a network change, they are not cut.
+    bool survives() const { return link_ != nullptr; }
+    std::string debugState() const;                                 // UDP: one line for logs and tests
+    void onQuiet(std::function<void()> f);                          // UDP: nothing came back for 3 s. Called from its thread, must not block
     bool failing() const { return fails_ >= 3; }                    // several connections in a row did not come up
     ~Client();
 private:
     Profile p_;
+    std::shared_ptr<udp::Link> link_;                               // UDP servers: one session carries everything (udplink.h)
     std::atomic<int> cc_{1}, fails_{0};
     std::mutex muxMu_;
     std::shared_ptr<MuxPool> mux_;

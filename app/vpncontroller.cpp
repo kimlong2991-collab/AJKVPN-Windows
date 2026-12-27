@@ -235,6 +235,13 @@ void VpnController::startGuard(const QString&) {
     };
     guard_ = g;
     g->start();
+    watchQuiet(client_);
+}
+
+// UDP servers: nothing came back for 3 s. The guard looks at once instead of after its own 6 s. Never blocks (called from the tunnel).
+void VpnController::watchQuiet(const std::shared_ptr<ajk::Client>& c) {
+    std::weak_ptr<ajk::NetGuard> g = guard_;
+    if (c) c->onQuiet([g] { auto x = g.lock(); if (x && !x->recovering()) x->change(); });      // during a recovery that is no news
 }
 
 // Does the server really carry traffic? The VPN is already up; a server that does not answer three tries ends it, with the reason.
@@ -273,7 +280,6 @@ void VpnController::verify(int attempt, const QString& id) {
 void VpnController::verifyFailed(int attempt, const QString& id, const QString& err, bool serverFault) {
     if (attempt != attempt_ || state_ != Connected) return;
     logNet("checked after connecting: " + redactEndpoints(err));
-    if (!serverFault && tun_ && tun_->canUseTun2socks()) { useTun2socks_ = true; connectTo(id); return; }      // an old Windows 7 ...: the other packet engine
     if (serverFault) {                                                       // Smart connect goes on with the other servers
         bad_[id] = QDateTime::currentMSecsSinceEpoch();
         if (connectSmart(err)) return;
@@ -427,7 +433,7 @@ void VpnController::replaceDead() {
             const QString name = QString::fromStdString(e->profile.name);
             st.selectedId = id; st.saveSoon();
             if (inPlace) {
-                self->client_ = client; self->activeId_ = id;
+                self->client_ = client; self->activeId_ = id; self->watchQuiet(client);
                 emit self->stateChanged();
                 emit self->message(QString("The server stopped - connected to %1").arg(name));
             } else self->connectTo(id);
@@ -475,11 +481,10 @@ void VpnController::begin(const QString& id, std::vector<ajk::SmartItem> pickFro
     // Smart connect may change the server while the VPN is up: the addresses of all of them are looked up now
     book_ = Store::instance().settings.smart && wantTun ? lookUp(pick ? pickFrom : candidates()) : nullptr;
     auto book = book_;
-    const bool t2s = useTun2socks_;
     QPointer<VpnController> self(this);
     QString exeDir = QCoreApplication::applicationDirPath().replace('/', '\\');
     std::atomic<int>* current = &attempt_;              // the controller is a process-wide singleton
-    std::thread([self, attempt, id = QString(id), prof, cc, port, wantTun, exeDir, udp, warp, before, current, pick, pickFrom, book, t2s]() mutable {
+    std::thread([self, attempt, id = QString(id), prof, cc, port, wantTun, exeDir, udp, warp, before, current, pick, pickFrom, book]() mutable {
         QString err; bool fault = false; std::shared_ptr<ajk::LocalProxy> lp; std::shared_ptr<TunSession> tun; std::shared_ptr<ajk::Client> client;
         auto stopped = [current, attempt] { return current->load() != attempt; };
         if (before.valid()) before.wait();             // the old server's port / TUN adapter / VDNS tunnel are released
@@ -525,12 +530,9 @@ void VpnController::begin(const QString& id, std::vector<ajk::SmartItem> pickFro
                     std::this_thread::sleep_for(std::chrono::milliseconds(20));
                 }
                 tun = std::make_shared<TunSession>();
-                tun->setUdpGaming(udp);
                 tun->setWarp(warp);
                 tun->setQuick(quick);
-                tun->setTun2socks(t2s);
-                tun->setDns(lp->dns());
-                if (!tun->start(client, lp->port(), exeDir.toStdString(), e2)) { err = QString::fromStdString(e2); tun.reset(); lp->stop(); lp.reset(); }
+                if (!tun->start(client, lp, exeDir.toStdString(), e2)) { err = QString::fromStdString(e2); tun.reset(); lp->stop(); lp.reset(); }
             } else if (lp->dns()) lp->dns()->warm();
         } catch (const std::exception& ex) { err = ex.what(); if (lp) lp->stop(); lp.reset(); }
         if (stopped()) {                                // superseded while starting: close it here, before the next one starts
@@ -625,8 +627,15 @@ void VpnController::pumpPings() {
         // the connected server shares its tunnel with every app (right after connecting all of them reconnect at once):
         // one busy moment is not a dead server, so it gets one more try before "Timeout"
         const bool mine = state_ == Connected && id == activeId_;
-        std::thread([self, id, prof, mine]() {
+        // another UDP server while TUN mode is on: around the tunnel. Inside, each of its many ports would be a flow of its own.
+        auto around = !mine && prof.isUdp() ? tun_ : nullptr;
+        std::thread([self, id, prof, mine, around]() {
             int ms = ServerEntry::PING_FAILED;
+            struct Via { std::string h; ~Via() { if (!h.empty()) { ajk::routeHostVia(h, 0); ajk::unpinHost(h); } } } via;
+            if (around && !ajk::isPinned(prof.address)) {
+                std::string e; const unsigned real = around->realInterface(); const auto ips = ajk::resolveV4(prof.address, e);
+                if (real && !ips.empty()) { ajk::pinHost(prof.address, ips); ajk::routeHostVia(prof.address, real); via.h = prof.address; }
+            }
             if (prof.unsupportedReason().empty() && !prof.isExpired()) {
                 for (int attempt = 0; attempt < (mine ? 2 : 1) && ms == ServerEntry::PING_FAILED; attempt++) {
                     if (attempt) std::this_thread::sleep_for(std::chrono::milliseconds(1500));

@@ -27,6 +27,7 @@ QString transportLabel(const ajk::Profile& p) {
     if (p.type == "v2ray") return "V2RAY";
     if (p.type == "vaydns") return "vdns";
     if (p.type == "socks5") return "socks5";
+    if (p.type == "udp") return "udp";
     if (p.type == "dns") return key ? "dnskey" : "dns";
     if (p.type == "dns2") return key ? "dns2key" : "dns2";
     return "ws";
@@ -130,6 +131,7 @@ QPushButton[kind="chip"] { background: %3; border: 1px solid %6; border-radius: 
 QPushButton[kind="chip"]:checked { color: @on; border: none; background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 %8, stop:1 %9); }
 QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QComboBox { background: %5; border: 1px solid %6; border-radius: 10px; padding: 8px 10px; selection-background-color: %8; selection-color: @on; }
 QLineEdit:focus, QPlainTextEdit:focus, QSpinBox:focus, QComboBox:focus { border: 1px solid %8; }
+QComboBox { combobox-popup: 0; }
 QComboBox::drop-down { border: none; width: 26px; }
 QComboBox QAbstractItemView { background: %3; border: 1px solid %6; selection-background-color: %7; selection-color: %1; outline: none; padding: 4px; }
 QCheckBox { background: transparent; }
