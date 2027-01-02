@@ -75,5 +75,12 @@ int main() {
         sleepMs(300); const int most = s.p->activeFlows(); sleepMs(3000); check(most >= 25 && s.p->activeFlows() == 0, "abandoned connections: " + std::to_string(most) + " -> " + std::to_string(s.p->activeFlows()));
         check(!ajk::serverTrouble(s.c->profile(), 1500).empty(), "a server that carries nothing is found out");
     }
+    for (const bool flows : {true, false}) {   // the question stays unanswered (a full line, a blocked test site) while a game or a download still receives
+        auto g = std::make_shared<ajk::NetGuard>(); std::atomic<int> cuts{0}; std::atomic<int64_t> d{1};
+        g->up = [&] { return d + 1; }; g->down = [&, flows] { return flows ? ++d : d.load(); }; g->failing = [&] { return cuts == 0; }; g->online = [] { return true; }; g->busy = [] { return false; }; g->dead = [] {};
+        g->check = [&](int) { sleepMs(50); return cuts > 0; }; g->reset = [&] { cuts++; };
+        g->start(); sleepMs(7000);
+        check(flows == (cuts == 0), flows ? "the apps still receive: nothing is cut" : "nothing comes any more: cut and opened anew"); g->stop(); sleepMs(2500);
+    }
     printf(bad ? "%d FAILED\n" : "all ok\n", bad); fflush(stdout); _exit(bad);
 }

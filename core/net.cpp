@@ -1,5 +1,8 @@
 #include "net.h"
+#include "crypto.h"
 #include <chrono>
+#include <condition_variable>
+#include <cstdlib>
 #include <cstring>
 #include <algorithm>
 #include <functional>
@@ -80,7 +83,7 @@ static void setKeepAlive(sock_t s) {
     setsockopt(s, IPPROTO_TCP, TCP_KEEPINTVL, &every, sizeof every);
 #endif
 }
-enum { DROP_SEC = 30, DROP_GAME_SEC = 8, GAME_SNDBUF = 65536 };
+enum { DROP_SEC = 30, DROP_GAME_SEC = 15, GAME_SNDBUF = 65536 };
 
 bool ISock::readFully(uint8_t* buf, size_t n) {
     size_t got = 0;
@@ -184,7 +187,15 @@ std::map<std::string, AddrEntry> g_addr;
 
 std::set<std::string> g_looking;                   // being looked up again in the background (g_addrMu)
 
-std::vector<std::string> lookup(const std::string& host, const std::string& key) {
+// ---- the PC's own DNS
+bool realV4(const std::string& ip) {              // blockers and "fake IP" programs answer with addresses that lead nowhere
+    in_addr a; if (inet_pton(AF_INET, ip.c_str(), &a) != 1) return false;
+    const uint32_t v = ntohl(a.s_addr);
+    return v >> 24 != 0 && v >> 24 != 127 && v >> 17 != (198u << 7 | 18u >> 1) && v >> 28 < 14;
+}
+bool anyV4(const std::vector<std::string>& l) { for (auto& s : l) if (realV4(s)) return true; return false; }
+
+std::vector<std::string> ownLookup(const std::string& host) {
     addrinfo hints; memset(&hints, 0, sizeof hints);
     hints.ai_socktype = SOCK_STREAM; hints.ai_family = AF_UNSPEC;
     addrinfo* res = nullptr;
@@ -199,9 +210,123 @@ std::vector<std::string> lookup(const std::string& host, const std::string& key)
         freeaddrinfo(res);
     }
     v4.insert(v4.end(), v6.begin(), v6.end());
+    return v4;
+}
+
+// ---- other DNS servers, asked by ourselves: the provider's DNS is down or blocks the name, or a closed VPN program left a dead one behind
+std::mutex g_spareMu; std::vector<std::string> g_spare{"1.1.1.1", "8.8.8.8", "9.9.9.9"}; bool g_spareHttps = true;
+std::map<std::string, std::vector<std::string>> g_last;      // the last good addresses of each name (g_addrMu)
+
+std::vector<uint8_t> dnsAsk(const std::string& host, uint16_t id) {
+    std::vector<uint8_t> q{(uint8_t)(id >> 8), (uint8_t)id, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0};
+    for (size_t at = 0; at < host.size();) {
+        size_t e = host.find('.', at); if (e == std::string::npos) e = host.size();
+        if (e == at || e - at > 63) return {};
+        q.push_back((uint8_t)(e - at)); q.insert(q.end(), host.begin() + (long)at, host.begin() + (long)e); at = e + 1;
+    }
+    for (uint8_t b : {0, 0, 1, 0, 1}) q.push_back(b);       // root, type A, class IN
+    return q;
+}
+bool dnsSkipName(const std::vector<uint8_t>& b, size_t& at) {
+    while (at < b.size()) {
+        const uint8_t n = b[at];
+        if (!n) { at++; return true; }
+        if (n >= 192) { at += 2; return at <= b.size(); }
+        at += 1 + (size_t)n;
+    }
+    return false;
+}
+// True: an answer to our question (maybe without an address).
+bool dnsRead(const std::vector<uint8_t>& b, const std::vector<uint8_t>& q, std::vector<std::string>& ips) {
+    if (b.size() < q.size() || b[0] != q[0] || b[1] != q[1] || !(b[2] & 0x80)) return false;
+    size_t at = 12; const int qd = b[4] << 8 | b[5], an = b[6] << 8 | b[7];
+    for (int i = 0; i < qd; i++) { if (!dnsSkipName(b, at)) return false; at += 4; }
+    for (int i = 0; i < an; i++) {
+        if (!dnsSkipName(b, at) || at + 10 > b.size()) break;
+        const int type = b[at] << 8 | b[at + 1]; const size_t n = (size_t)(b[at + 8] << 8 | b[at + 9]); at += 10;
+        if (at + n > b.size()) break;
+        if (type == 1 && n == 4) {
+            const std::string ip = std::to_string(b[at]) + "." + std::to_string(b[at + 1]) + "." + std::to_string(b[at + 2]) + "." + std::to_string(b[at + 3]);
+            if (realV4(ip) && std::find(ips.begin(), ips.end(), ip) == ips.end()) ips.push_back(ip);
+        }
+        at += n;
+    }
+    return true;
+}
+std::vector<std::string> spareUdp(const std::string& host, const std::vector<std::string>& servers) {
+    std::vector<std::string> ips;
+    std::vector<uint8_t> id(2); randomBytes(id.data(), 2);
+    const auto q = dnsAsk(host, (uint16_t)(id[0] << 8 | id[1])); if (q.empty()) return ips;
+    std::vector<sockaddr_in> to;
+    for (auto& s : servers) {
+        sockaddr_in a; memset(&a, 0, sizeof a); a.sin_family = AF_INET; const size_t c = s.find(':');
+        a.sin_port = htons((uint16_t)(c == std::string::npos ? 53 : atoi(s.c_str() + c + 1)));
+        if (inet_pton(AF_INET, s.substr(0, c).c_str(), &a.sin_addr) == 1) to.push_back(a);
+    }
+    sock_t s = ::socket(AF_INET, SOCK_DGRAM, 0); if (s == BADSOCK) return ips;
+    setNonBlock(s, true);
+    size_t answered = 0;
+    for (int round = 0; round < 4 && ips.empty() && answered < to.size(); round++) {
+        for (auto& a : to) ::sendto(s, (const char*)q.data(), (int)q.size(), SEND_FLAGS, (sockaddr*)&a, sizeof a);
+        for (const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(600); ips.empty() && answered < to.size();) {
+            const long left = (long)std::chrono::duration_cast<std::chrono::milliseconds>(end - std::chrono::steady_clock::now()).count();
+            if (left <= 0) break;
+            if (pollFd(s, POLLIN_, (int)left) <= 0) continue;
+            std::vector<uint8_t> b(1500); sockaddr_in from; socklen_t fl = sizeof from;
+            const long n = ::recvfrom(s, (char*)b.data(), (int)b.size(), 0, (sockaddr*)&from, &fl);
+            if (n <= 0) { std::this_thread::sleep_for(std::chrono::milliseconds(20)); continue; }      // "port unreachable" of one of them
+            bool ours = false; for (auto& a : to) ours |= a.sin_addr.s_addr == from.sin_addr.s_addr && a.sin_port == from.sin_port;
+            b.resize((size_t)n);
+            if (ours && dnsRead(b, q, ips)) answered++;
+        }
+    }
+    closeSock(s);
+    return ips;
+}
+}  // namespace
+static std::vector<std::string> spareHttps(const std::string& host);
+namespace {
+std::vector<std::string> spareLookup(const std::string& host) {
+    std::vector<std::string> servers; bool https;
+    { std::lock_guard<std::mutex> g(g_spareMu); servers = g_spare; https = g_spareHttps; }
+    std::vector<std::string> ips = spareUdp(host, servers);
+    if (ips.empty() && https) ips = spareHttps(host);       // port 53 is blocked or answered by somebody else
+    return ips;
+}
+
+// The PC's DNS first. Without a usable IPv4 address from it (or any answer within 1.5 s) the others are asked too, and the first address counts.
+std::vector<std::string> findHost(const std::string& host) {
+    NetAddr lit;
+    if (lit.parse(host) || host.find('.') == std::string::npos) return ownLookup(host);
+    struct S { std::mutex m; std::condition_variable cv; bool own = false, spare = false; std::vector<std::string> a, b; };
+    auto s = std::make_shared<S>();
+    auto go = [&](bool own) {
+        auto f = [s, host, own] {
+            std::vector<std::string> r; try { r = own ? ownLookup(host) : spareLookup(host); } catch (...) {}
+            { std::lock_guard<std::mutex> l(s->m); (own ? s->a : s->b) = r; (own ? s->own : s->spare) = true; }
+            s->cv.notify_all();
+        };
+        try { std::thread(f).detach(); } catch (...) { f(); }
+    };
+    go(true);
+    std::unique_lock<std::mutex> l(s->m);
+    s->cv.wait_for(l, std::chrono::milliseconds(1500), [&] { return s->own; });
+    if (anyV4(s->a)) return s->a;
+    l.unlock(); go(false); l.lock();
+    s->cv.wait_for(l, std::chrono::seconds(20), [&] { return anyV4(s->a) || !s->b.empty() || (s->own && s->spare); });
+    if (anyV4(s->a) || s->b.empty()) return s->a;           // also: a server that has only an IPv6 address
+    std::vector<std::string> r = s->b;
+    for (auto& ip : s->a) if (ip.find(':') != std::string::npos) r.push_back(ip);
+    return r;
+}
+
+std::vector<std::string> lookup(const std::string& host, const std::string& key) {
+    std::vector<std::string> v4 = findHost(host);
     std::lock_guard<std::mutex> g(g_addrMu);
     auto it = g_addr.find(key);
     if (it != g_addr.end() && it->second.pinned) return it->second.ips;          // TUN mode came up meanwhile: its addresses count
+    if (v4.empty()) { auto l = g_last.find(key); if (l != g_last.end()) return l->second; }      // no DNS at all right now: where the server was last
+    else if (anyV4(v4)) g_last[key] = v4;
     if (!v4.empty()) g_addr[key] = AddrEntry{v4, std::chrono::steady_clock::now()};
     return v4;
 }
@@ -319,6 +444,40 @@ void unpinHost(const std::string& host) {
     std::lock_guard<std::mutex> g(g_addrMu);
     auto it = g_addr.find(lowerKey(host));
     if (it != g_addr.end() && it->second.pinned) g_addr.erase(it);
+}
+
+void setSpareDns(const std::vector<std::string>& servers, bool https) { std::lock_guard<std::mutex> g(g_spareMu); g_spare = servers; g_spareHttps = https; }
+// DNS over HTTPS (RFC 8484) at addresses that need no lookup themselves.
+static std::vector<std::string> spareHttps(const std::string& host) {
+    std::vector<std::string> ips;
+    if (!tlsAvailable()) return ips;
+    const auto q = dnsAsk(host, 0); if (q.empty()) return ips;
+    std::string b64 = base64Encode(q.data(), q.size());
+    for (auto& c : b64) c = c == '+' ? '-' : c == '/' ? '_' : c;
+    while (!b64.empty() && b64.back() == '=') b64.pop_back();
+    const std::pair<const char*, const char*> where[] = {{"1.1.1.1", "cloudflare-dns.com"}, {"8.8.8.8", "dns.google"}};
+    for (const auto& at : where) {
+        std::string err; SockPtr s = tcpConnect(at.first, 443, 3000, err);
+        if (s) s = tlsWrap(s, at.second, false, err);
+        if (!s) continue;
+        s->setReadTimeout(4000);
+        const std::string rq = "GET /dns-query?dns=" + b64 + " HTTP/1.1\r\nHost: " + at.second + "\r\nAccept: application/dns-message\r\nConnection: close\r\n\r\n";
+        std::string head;
+        if (s->writeAll((const uint8_t*)rq.data(), rq.size()) && readHttpHead(*s, head) && httpStatusLine(head).find(" 200") != std::string::npos) {
+            for (auto& c : head) c = (char)tolower((unsigned char)c);
+            const size_t c = head.find("\r\ncontent-length:"); const long n = c == std::string::npos ? 0 : atol(head.c_str() + c + 17);
+            std::vector<uint8_t> b(n > 0 && n < 65536 ? (size_t)n : 0);
+            if (!b.empty() && s->readFully(b.data(), b.size())) dnsRead(b, q, ips);
+        }
+        s->close();
+        if (!ips.empty()) break;
+    }
+    return ips;
+}
+void netThread() {
+#if defined(_WIN32)
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+#endif
 }
 
 bool isPinned(const std::string& host) {

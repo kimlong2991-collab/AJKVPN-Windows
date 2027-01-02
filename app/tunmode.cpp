@@ -380,6 +380,7 @@ void TunSession::cleanupStale() {
 }
 
 // 1. of TUN mode and of WARP: every address this client dials is resolved once, pinned and routed around the tunnel.
+// Before, a PC whose own DNS gave no IPv4 address stopped here with "TUN mode needs an IPv4 address for the server".
 bool TunSession::routeServer(std::string& err) {
     Impl& d = *d_;
     // 1. Every address this client dials (server, its HTTP proxy, a custom AJKDNS resolver) is resolved ONCE now, pinned (no later DNS
@@ -388,19 +389,23 @@ bool TunSession::routeServer(std::string& err) {
     const std::vector<std::string> hosts = ajk::dialHosts(p);
     for (auto& h : hosts) {
         std::string why;
-        std::vector<std::string> ips = ajk::resolveV4(h, why);
-        if (ips.empty()) { err = "TUN mode needs an IPv4 address for the server"; stop(); return false; }
-        ajk::pinHost(h, ips);
-        d.pinnedHosts.push_back(h);
+        std::vector<std::string> ips, use, v6;
+        for (int i = 0; i < 2 && ips.empty(); i++) { if (i) Sleep(500); ips = ajk::resolveAll(h, why); }       // the PC's DNS, then others (core/net.cpp)
+        if (ips.empty()) { err = "Cannot find the server's address (DNS). Check the internet of this PC"; stop(); return false; }
         for (auto& ip : ips) {
-            bool dup = false; for (auto& x : d.bypassIps) if (x == ip) dup = true;
-            if (dup) continue;
+            // The adapter takes only IPv4, so an IPv6 address of the server is outside anyway: it needs no route. Used when IPv4 is not there
+            // (a network that has only IPv6) or has no way to the server.
+            if (ip.find(':') != std::string::npos) { v6.push_back(ip); continue; }
+            if (std::find(d.bypassIps.begin(), d.bypassIps.end(), ip) != d.bypassIps.end()) { use.push_back(ip); continue; }
             MIB_IPFORWARD_ROW2 made{};
-            if (!bypassRoute(ip, made, why)) { err = why; stop(); return false; }
-            d.routes.push_back(made); d.bypassRows.push_back(made); d.bypassIps.push_back(ip);
+            if (!bypassRoute(ip, made, why)) continue;                  // one of several: the others will do
+            d.routes.push_back(made); d.bypassRows.push_back(made); d.bypassIps.push_back(ip); use.push_back(ip);
         }
+        if (use.empty()) use = v6;
+        if (use.empty()) { err = why.empty() ? "No route to the server (are you online?)" : why; stop(); return false; }
+        ajk::pinHost(h, use);
+        d.pinnedHosts.push_back(h);
     }
-    if (d.bypassIps.empty()) { err = "No route to the server (are you online?)"; stop(); return false; }
     d.saveRoutes();
 
     return true;

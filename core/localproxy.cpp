@@ -33,6 +33,7 @@ bool LocalProxy::start(std::shared_ptr<Client> client, int port, std::string& er
 }
 
 void LocalProxy::serve(SockPtr c) {
+    netThread();
     { std::lock_guard<std::mutex> g(liveMu_); if (!running_) { c->close(); return; } socks_.insert(c); }
     try { handle(c); } catch (...) { c->close(); }
     std::lock_guard<std::mutex> g(liveMu_); socks_.erase(c);
@@ -98,6 +99,7 @@ void LocalProxy::relay(SockPtr c, TunnelPtr t) {
     auto ms = [] { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
     end.last = ms();
     std::thread upThread([this, c, t, &end, &ms] {
+        netThread();
         uint8_t buf[16384];
         try {
             while (true) {
@@ -157,6 +159,7 @@ struct Flow {
 // Opens the flow's tunnel, carries packets, and opens a new one when it breaks in the middle of a game. Before, one failed attempt
 // ended the flow and every following packet of the game started another attempt.
 void LocalProxy::flowLoop(const UdpSink& back, void* flow, const std::string& host, int dport) {
+    netThread();
     Flow* f = (Flow*)flow;
     const bool game = dport != 53;
     std::shared_ptr<Client> counted;
@@ -173,6 +176,7 @@ void LocalProxy::flowLoop(const UdpSink& back, void* flow, const std::string& ho
         const int64_t ready = nowMs();                                                          // waiting for the tunnel to open does not make a packet old
         std::atomic<bool> over{false}, got{false};
         std::thread tx([&] {
+            netThread();
             try {
                 while (true) {
                     Flow::Item it;
@@ -256,6 +260,7 @@ void UdpFlows::packet(const Bytes& key, const std::string& host, int dport, Byte
 }
 
 void LocalProxy::serveApp(SockPtr c, const std::string& host, int port) {
+    netThread();
     { std::lock_guard<std::mutex> g(liveMu_); if (!running_) { c->close(); return; } socks_.insert(c); }
     try { relay(c, openNow(false, host, port)); }
     catch (const std::exception& e) { c->close(); if (onError && running_) onError(e.what()); }

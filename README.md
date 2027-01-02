@@ -24,6 +24,21 @@ dialogs = the phone's bottom sheets, card grid, tray icon).
 | Developer docs (About -> Developer docs), same API as the phone | done, `docs/sub.php` has the PHP example |
 | Full-device capture (TUN mode, Settings → "TUN mode") | reworked in 1.2.0, see below. TCP + UDP (AJK and VLESS; UDP 443 dropped; ICMP not tunnelled). Needs administrator; the app asks for UAC itself. Untested on Windows |
 
+## 1.3.14 - servers always shown after an import, TUN mode on PCs with a bad DNS, games stay connected
+- **Imported servers were not shown**: the search box filtered the list, often with the HWID that had been pasted into it. The HWID is taken out
+  now, a pasted link or URL is imported, every import clears the search, and a search without a result says so ("Show all servers"). The box no
+  longer takes the focus by itself; Ctrl+V in the window imports. A subscription URL that is imported once more opens its folder. A URL inside a
+  copied chat message is found. The status line no longer pushes the search box under the buttons.
+- **"TUN mode needs an IPv4 address for the server"**: the PC's own DNS gave no usable address. Then 1.1.1.1, 8.8.8.8 and 9.9.9.9 are asked, after
+  that DNS over HTTPS (`core/net.cpp`, `findHost`); the last known address is used when nothing answers. A server or a network with only IPv6
+  works too (the adapter takes only IPv4, so it needs no route), and one bad address of several no longer ends the connect.
+- **Games lost the connection after a dead spot** (UDP server type): 3 s of silence ended the session, and every app got another address at the
+  server. Now the session is kept for 18 s while apps are connected; sockets and ports are changed meanwhile (`Link::anew`).
+- **Recovery** (`core/netguard.cpp`) no longer cuts connections that still receive when only its own question stays unanswered (at most 3 times in
+  a row). That ended speed tests and games. A game's TCP connection is given up after 15 s instead of 8 s.
+- Windows may not slow the app down while its window is hidden or covered; threads that carry packets run one step above normal.
+- Tests: `tests/lookup_test.cpp`, new parts in `recovery_test.cpp` and `udptype_test.cpp`.
+
 ## 1.3.13 - AJKTUN, UDP server type, Day and Night themes, text on Windows 7 / 8 (like Android 1.7.4 and iOS 1.4.30)
 - **Windows 7 / 8 / 8.1: all texts were invisible** (icons and buttons were there). Qt 6.8 draws text with DirectWrite functions that these
   versions do not have. Below Windows 10 the app now starts Qt with its GDI text engine (`app/main.cpp`, `fontengine=gdi:nodirectwrite`;

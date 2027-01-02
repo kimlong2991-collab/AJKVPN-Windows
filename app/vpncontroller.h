@@ -92,6 +92,8 @@ private:
     QList<qint64> engineRestarts_;               // when the packet engine had to be started again
     bool checkTun(bool online);                  // false: the session is being rebuilt
     static QString networkSignature();
+    static QString networkSignature6();
+    static std::atomic<bool> only6_;                          // connected on a network without IPv4
     static void logNet(const QString& line);
     void networkChanged(const QString& why);
     QElapsedTimer clock_;

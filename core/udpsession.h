@@ -107,7 +107,7 @@ public:
     void sentTo(int way) { if (sentN_) sentAt(sentN_ - 1).way = way; }
 
     int64_t silentFor(int64_t now) const { return silentSince_ == NEVER ? 0 : now - silentSince_; }
-    void ask() { ptoCount_ = 0; probes_ = std::max(probes_, 2); }       // other ports are used from now on: ask again at once
+    void ask(int n = 2) { ptoCount_ = 0; probes_ = std::max(probes_, n); }       // other ports are used from now on: ask again at once
     void close(int reason) { if (dead < 0) closing_ = reason; }
     void moved(int64_t now);                  // another network: nothing learned on the old path is true any more, but every stream goes on
 
@@ -187,7 +187,11 @@ private:
     Bytes seal(int64_t now, std::vector<Item>&& items, bool eliciting, int64_t upto);
     int64_t pto() const { return std::min<int64_t>(2000000, (srtt + std::max<int64_t>(5000, 4 * rttvar_) + 25000) << std::min(6, ptoCount_)); }
     int64_t keepUs() const { return spraying() ? 10000000 : 20000000; }
-    int64_t patience() const { return std::max(cfg_.idleUs, std::min<int64_t>(8000000, 4 * srtt)); }
+    // While apps have connections open the session outlives a dead spot (the server keeps it for 30 s). A new login gives every app another
+    // address at the server, and a game server that sees a stranger drops the player: "no internet", reconnect. The link changes sockets and
+    // ports meanwhile (Link::anew), just like a new login would.
+    static constexpr int64_t KEEP_US = 18000000;
+    int64_t patience() const { const int64_t p = std::max(cfg_.idleUs, std::min<int64_t>(8000000, 4 * srtt)); return streams_.empty() && flows_.empty() ? p : std::max(p, KEEP_US); }
     void timers(int64_t now);
 };
 

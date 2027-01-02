@@ -19,6 +19,7 @@
 #include <QPainter>
 #include <QPixmap>
 #include <QScrollBar>
+#include <QShortcut>
 #include <QScrollArea>
 #include <QStyle>
 #include <QGraphicsOpacityEffect>
@@ -163,7 +164,7 @@ void MainWindow::buildUi() {
     sv->addWidget(nav("Add server", [this] { editServer(QString()); }, "add"));
     sv->addWidget(nav("Import from clipboard", [this] { importClipboard(); }, "clipboard"));
     sv->addWidget(nav("Scan QR code", [this] { scanQr(); }, "qr"));
-    sv->addWidget(nav("Import subscription URL", [this] { auto* d = new SubscriptionDialog(this); connect(d, &SubscriptionDialog::finishedWith, this, [this](const QString& m) { refresh(true); showToast(m); }); d->show(); }, "globe"));
+    sv->addWidget(nav("Import subscription URL", [this] { auto* d = new SubscriptionDialog(this); connect(d, &SubscriptionDialog::finishedWith, this, [this](const QString& m) { showImported(); showToast(m); }); d->show(); }, "globe"));
     sv->addWidget(nav("New group", [this] { createGroup(); }, "folder"));
     sv->addWidget(nav("Test all latency", [this] { testAllPings(); }, "bolt"));
     testBtn_ = navButtons_.last();
@@ -182,9 +183,14 @@ void MainWindow::buildUi() {
     auto* right = pane_ = new HolidayPane(footerH); auto* rv = new QVBoxLayout(right); rv->setContentsMargins(0, 0, 0, 0); rv->setSpacing(0);
     auto* head = new QWidget; auto* hh = new QHBoxLayout(head); hh->setContentsMargins(28, 22, 28, 8); hh->setSpacing(10);
     auto* tcol = new QVBoxLayout; tcol->setSpacing(0); title_ = lbl("Servers", "title"); statusLabel_ = lbl("", "muted"); tcol->addWidget(title_); tcol->addWidget(statusLabel_);
-    hh->addLayout(tcol); hh->addStretch();
-    search_ = new QLineEdit; search_->setProperty("enPh", "Search servers"); search_->setFixedWidth(240); search_->setClearButtonEnabled(true);
-    connect(search_, &QLineEdit::textChanged, this, [this] { applyList(); });
+    // the status line gives way: a long one pushed the search box under the buttons
+    for (QLabel* l : {title_, statusLabel_}) { l->setMinimumWidth(0); l->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred); }
+    hh->addLayout(tcol, 1);
+    search_ = new QLineEdit; search_->setProperty("enPh", "Search servers"); search_->setFixedWidth(220); search_->setClearButtonEnabled(true);
+    search_->setFocusPolicy(Qt::ClickFocus);                          // never by itself: Ctrl+V of a link or the HWID landed in here
+    connect(search_, &QLineEdit::textChanged, this, [this](const QString& t) { if (!notASearch(t)) applyList(); });
+    auto* pasteKey = new QShortcut(QKeySequence::Paste, this);        // Ctrl+V in the window = import (a text field that has the focus keeps it)
+    connect(pasteKey, &QShortcut::activated, this, [this] { importClipboard(); });
     hh->addWidget(search_);
     auto* paste = new QPushButton; tr_(paste, "Paste"); paste->setCursor(Qt::PointingHandCursor); connect(paste, &QPushButton::clicked, this, [this] { importClipboard(); });
     auto* add = new QPushButton; tr_(add, "+ Add"); add->setProperty("kind", "primary"); add->setCursor(Qt::PointingHandCursor); connect(add, &QPushButton::clicked, this, [this] { editServer(QString()); });
@@ -233,6 +239,8 @@ void MainWindow::buildUi() {
         return hidden;
     };
     connect(scroll_->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] { syncViewport_(); });
+    // the page can get its size after the cards were laid out (the very first import)
+    connect(scroll_->verticalScrollBar(), &QScrollBar::rangeChanged, this, [this] { syncViewport_(); });
     emptyState_ = new QWidget; auto* ev = new QVBoxLayout(emptyState_); ev->setAlignment(Qt::AlignCenter); ev->setSpacing(10);
     auto* big = new QLabel("A"); big->setAlignment(Qt::AlignCenter); big->setFixedSize(84, 84); big->setObjectName("bigA");
     ev->addWidget(big, 0, Qt::AlignHCenter); auto* e1 = lbl("", "h2"); tr_(e1, "No servers yet"); e1->setAlignment(Qt::AlignCenter); ev->addWidget(e1);
@@ -242,6 +250,13 @@ void MainWindow::buildUi() {
     auto* e4 = new QPushButton; tr_(e4, "Scan QR code"); e4->setCursor(Qt::PointingHandCursor); connect(e4, &QPushButton::clicked, this, [this] { scanQr(); });
     ev->addWidget(e4, 0, Qt::AlignHCenter);
     stack_->addWidget(emptyState_);
+    // servers are there, but the search hides them all: say so. Before, the list was just empty
+    auto* none = new QWidget; auto* nv = new QVBoxLayout(none); nv->setAlignment(Qt::AlignCenter); nv->setSpacing(10);
+    auto* n1 = lbl("", "h2"); tr_(n1, "No server matches your search"); n1->setAlignment(Qt::AlignCenter); nv->addWidget(n1);
+    auto* n2 = new QPushButton; tr_(n2, "Show all servers"); n2->setProperty("kind", "primary"); n2->setCursor(Qt::PointingHandCursor);
+    connect(n2, &QPushButton::clicked, this, [this] { search_->clear(); });
+    nv->addWidget(n2, 0, Qt::AlignHCenter);
+    stack_->addWidget(none);
     rv->addWidget(stack_, 1);
 
     // ---- footer: selected server + power button
@@ -341,6 +356,27 @@ void MainWindow::bindCard(ServerCard* c, const QString& id) {
     c->setData(*e, gname, id == st.selectedId, id == v.activeId() && v.state() == VpnController::Connected);
 }
 
+// The device ID, a link or a URL in the search box is never a search: the box filtered the list with it and every server was gone.
+// A link or a URL is imported, the device ID is only taken out.
+bool MainWindow::notASearch(const QString& text) {
+    const QString t = text.trimmed();
+    if (t.isEmpty()) { lastSearch_.clear(); return false; }
+    const bool hwid = t.contains(Store::instance().deviceUuid, Qt::CaseInsensitive);
+    const bool link = !ajk::extractLinks(t.toStdString()).empty() || !SubscriptionManager::urlIn(t).isEmpty();
+    // typed letter by letter it is complete only at the end; what was pasted comes at once
+    if (!hwid && !(link && t.size() - lastSearch_.size() > 8)) { lastSearch_ = t; return false; }
+    lastSearch_.clear();
+    QTimer::singleShot(0, this, [this, t, hwid] {                     // after the box has finished with the key
+        search_->clear();
+        if (!hwid) importText(t);
+        else showToast("This is your HWID: send it to your seller, it is not a search");
+    });
+    return true;
+}
+
+// What has just been imported must be seen.
+void MainWindow::showImported() { search_->clear(); refresh(true); }
+
 // Folder change / list refresh. animate = the phone's folder animation: old cards drop away, the new ones fall in one by one.
 void MainWindow::refresh(bool animate) {
     if (animate && grid_->isVisible()) grid_->switchFolder([this] { scroll_->verticalScrollBar()->setValue(0); applyList(); });
@@ -371,7 +407,7 @@ void MainWindow::applyList() {
     QString gname; if (auto* g = st.group(st.currentGroup)) gname = g->name;
     title_->setTextFormat(Qt::RichText);
     title_->setText(gname.isEmpty() ? L("Servers").toHtmlEscaped() : Flags::toHtml(gname, 22));
-    stack_->setCurrentIndex(st.servers.isEmpty() ? 1 : 0);
+    stack_->setCurrentIndex(st.servers.isEmpty() ? 1 : ids.isEmpty() && !q.isEmpty() && !vis.isEmpty() ? 2 : 0);
     // under the folder bar: the end date of the open subscription folder (the only place it is shown)
     subInfo_->hide(); folderSub_.clear();
     if (!st.currentGroup.isEmpty()) for (auto& s : st.subs) if (s.groupId == st.currentGroup) {
@@ -479,7 +515,7 @@ void MainWindow::renderStatus() {
         }
     }
     s = L10n::t(s);
-    statusLabel_->setText(s); paintStatus();
+    statusLabel_->setText(s); statusLabel_->setToolTip(s); paintStatus();
     updateTrayTip();
 }
 
@@ -671,25 +707,25 @@ void MainWindow::handleLink(const QString& text) { showNormal(); raise(); activa
 
 void MainWindow::importText(const QString& t) {
     QString url = SubscriptionManager::deepLink(t);
-    if (url.isEmpty() && !t.contains("ajk://", Qt::CaseInsensitive)) url = SubscriptionManager::urlIn(t);
+    if (url.isEmpty() && ajk::extractLinks(t.toStdString()).empty()) url = SubscriptionManager::urlInside(t);      // also out of a whole chat message
     if (!url.isEmpty()) {            // a subscription URL: added at once as its own folder
         showToast("Downloading subscription…");
         SubscriptionManager::instance().preview(url, false, [this, url](SubPreview p) {
             if (!p.error.isEmpty()) {
                 if (p.sslTrust) SubscriptionManager::instance().preview(url, true, [this](SubPreview p2) {   // offer the fix: pinned on first use
                     if (!p2.error.isEmpty()) { showToast(p2.error); return; }
-                    auto r = SubscriptionManager::instance().commit(p2); refresh(true); showToast(r.error.isEmpty() ? r.summary() : r.error);
+                    auto r = SubscriptionManager::instance().commit(p2); showImported(); showToast(r.error.isEmpty() ? r.summary() : r.error);
                 });
                 else showToast(p.error);
                 return;
             }
             auto r = SubscriptionManager::instance().commit(p);
-            refresh(true); showToast(r.error.isEmpty() ? r.summary() : r.error);
+            showImported(); showToast(r.error.isEmpty() ? r.summary() : r.error);
         });
         return;
     }
     auto r = Store::instance().importText(t);
-    if (r.added > 0) { refresh(true); showToast(r.added == 1 ? "Server imported" : QString("%1 servers imported").arg(r.added)); }
+    if (r.added > 0) { showImported(); showToast(r.added == 1 ? "Server imported" : QString("%1 servers imported").arg(r.added)); }
     else if (r.wrongDevice > 0) showToast("These links are locked to another device HWID");
     else if (r.invalid > 0) showToast(r.firstError.isEmpty() ? "No valid ajk:// link found" : r.firstError);
     else showToast("No valid ajk:// link found");

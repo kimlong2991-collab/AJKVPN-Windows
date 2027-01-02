@@ -105,7 +105,7 @@ jobs:
           sleep 2
           ./udp_test "ajk://test-secret@127.0.0.1:18080?type=ws&security=none&path=%2Fajk"
           # Smart connect, DNS through one tunnel, game recovery; connect time and game ping on an 80 ms link
-          for t in smart_test speed_test recovery_test; do g++ -std=c++17 -O2 -pthread -DAJK_WITH_TLS -o $t $t.cpp ../core/*.cpp -lssl -lcrypto && ./$t; done
+          for t in smart_test speed_test recovery_test lookup_test; do g++ -std=c++17 -O2 -pthread -DAJK_WITH_TLS -o $t $t.cpp ../core/*.cpp -lssl -lcrypto && ./$t; done
           # AJKTUN on a real TUN interface; the UDP server type (the parts that need no server)
           g++ -std=c++17 -O2 -pthread -DAJK_WITH_TLS -o ajaktun_test ajaktun_test.cpp ../core/*.cpp -lssl -lcrypto
           sudo ./ajaktun_test "ajk://test-secret@127.0.0.1:18080?type=ws&security=none&path=%2Fajk" quick

@@ -53,6 +53,9 @@ private:
     void rebuildChips();
     void toggleSub(const QString& subId);
     void updateSub(const QString& subId);
+    bool notASearch(const QString& text);
+    void showImported();
+    QString lastSearch_;
     void applyList();                                // cards, title, folder expiry line for the current folder (no animation)
     void renderStatus();
     void updateTray();                  // tray icon with a state dot, tooltip, connect / disconnect notification

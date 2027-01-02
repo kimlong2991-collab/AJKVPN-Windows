@@ -51,6 +51,7 @@ public:
     static QString deepLink(const QString& text);      // ajk://sub?url=… -> the subscription URL, else empty
     bool isUpdating(const QString& subId) const { return updating_.contains(subId); }
     static QString urlIn(const QString& text);         // the URL when text is just one http(s):// URL
+    static QString urlInside(const QString& text);     // the first https:// URL of a longer text (a whole chat message was copied)
     static QString fmtDate(qint64 sec);                // "12 Dec 2026"
     static QString expiredText(qint64 exp);            // "Subscription expired · 12 Dec 2026"
     static QString relative(qint64 exp);               // "in 41 days" / "tomorrow" / "today" / "3 days ago"

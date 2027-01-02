@@ -29,6 +29,10 @@ using SockPtr = std::shared_ptr<ISock>;
 SockPtr tcpConnect(const std::string& host, int port, int timeoutMs, std::string& err);
 // IPv4 addresses of a host name (cached like tcpConnect does); empty + err when it does not resolve.
 std::vector<std::string> resolveV4(const std::string& host, std::string& err);
+// Asked when the PC's own DNS gives no usable IPv4 address ("ip" or "ip:port"; first over UDP, then the well-known ones over HTTPS). For tests.
+void setSpareDns(const std::vector<std::string>& servers, bool https);
+// The calling thread carries packets: a PC that is busy with a game must not delay them (Windows: one step above normal).
+void netThread();
 // Fixes the addresses a name resolves to: no DNS lookup, no expiry. TUN mode pins the server (and proxy / resolver) so the
 // tunnel's own sockets never depend on DNS that itself runs through the tunnel, and always go to the addresses that bypass it.
 void pinHost(const std::string& host, const std::vector<std::string>& ips);

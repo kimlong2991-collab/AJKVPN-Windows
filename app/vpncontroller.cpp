@@ -26,6 +26,8 @@
 #include <stdexcept>
 #include <thread>
 
+std::atomic<bool> VpnController::only6_{false};
+
 VpnController::VpnController() {
     revealTimer_.setSingleShot(true);
     connect(&revealTimer_, &QTimer::timeout, this, &VpnController::revealNext);
@@ -89,6 +91,30 @@ void VpnController::watchNetwork() {
     else if (off && guard_) guard_->poke();
 }
 
+// A network that has only IPv6: adapter and gateway (its own addresses change by themselves from time to time and mean nothing).
+QString VpnController::networkSignature6() {
+#ifdef _WIN32
+    PMIB_IPFORWARD_TABLE2 t = nullptr;
+    if (GetIpForwardTable2(AF_INET6, &t) != NO_ERROR || !t) return QString();
+    ULONG best = ~0UL; QString sig;
+    for (ULONG i = 0; i < t->NumEntries; i++) {
+        const MIB_IPFORWARD_ROW2& r = t->Table[i];
+        if (r.DestinationPrefix.PrefixLength != 0) continue;
+        MIB_IPINTERFACE_ROW ir; InitializeIpInterfaceEntry(&ir); ir.Family = AF_INET6; ir.InterfaceLuid = r.InterfaceLuid;
+        if (GetIpInterfaceEntry(&ir) != NO_ERROR || !ir.Connected || r.Metric + ir.Metric >= best) continue;
+        best = r.Metric + ir.Metric;
+        char g[INET6_ADDRSTRLEN] = {0};
+        IN6_ADDR gw = r.NextHop.Ipv6.sin6_addr;
+        inet_ntop(AF_INET6, &gw, g, sizeof g);
+        sig = QString::number((qulonglong)r.InterfaceLuid.Value) + " gw6 " + QString(g);
+    }
+    FreeMibTable(t);
+    return sig;
+#else
+    return QString();
+#endif
+}
+
 // The adapter that carries the internet traffic: the best default route that is not on our TUN adapter, with its
 // gateway and IPv4 addresses. Empty while offline. Other adapters (virtual, Bluetooth, other VPNs) do not count.
 QString VpnController::networkSignature() {
@@ -108,7 +134,7 @@ QString VpnController::networkSignature() {
         if (!found || m < best) { best = m; luid = r.InterfaceLuid; gw = r.NextHop.Ipv4.sin_addr; found = true; }
     }
     FreeMibTable(t);
-    if (!found) return QString();
+    if (!found) return only6_ ? networkSignature6() : QString();
     char g[INET_ADDRSTRLEN] = {0};
     inet_ntop(AF_INET, &gw, g, sizeof g);
     QStringList a;
@@ -123,7 +149,7 @@ QString VpnController::networkSignature() {
         }
         FreeMibTable(at);
     }
-    if (a.isEmpty()) return QString();
+    if (a.isEmpty()) return only6_ ? networkSignature6() : QString();
     a.sort();
     return QString::number((qulonglong)luid.Value) + " gw " + QString(g) + " " + a.join(",");
 #else
@@ -555,7 +581,8 @@ void VpnController::finishConnect(int attempt, const QString& id, std::shared_pt
         activeId_.clear(); setState(Error, err); emit message(err); return;
     }
     proxy_ = p; tun_ = tun; client_ = c;
-    netSig_ = networkSignature(); pendSig_.clear();
+    only6_ = false; netSig_ = networkSignature(); pendSig_.clear();
+    if (netSig_.isEmpty()) { only6_ = true; netSig_ = networkSignature(); }   // decided once: a short loss of IPv4 must not look like another network
     lastWatch_ = 0; offSince_ = 0; quietUntil_ = 0;
     verifying_ = std::make_shared<std::atomic<bool>>(false);
     netTimer_.start(); watchRoutes(true);

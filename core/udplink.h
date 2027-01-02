@@ -46,7 +46,7 @@ private:
     bool connecting_ = false, closed_ = false, ticking_ = false;
     std::string failure_; int64_t failedAt_ = -NEVER / 2;
     std::vector<PortP> socks_; std::unordered_map<int, PortP> bySlot_; std::deque<Old> old_;
-    int renewN_ = 0, epoch_ = 0, resets_ = 0; int64_t renewedAt_ = 0, armed_ = 0, movedAt_ = -NEVER / 2, nudgeAt_ = 0, resetAt_ = -NEVER / 2; std::string home_;
+    int renewN_ = 0, epoch_ = 0, resets_ = 0; int64_t renewedAt_ = 0, armed_ = 0, movedAt_ = -NEVER / 2, nudgeAt_ = 0, resetAt_ = -NEVER / 2, anewAt_ = 0; std::string home_;      // anewAt_: in a silence, when everything is tried anew next
     Bytes waitCid_, waitNonce_; std::unique_ptr<Answer> answer_;              // the login that is waiting for its answer
     bool canLook_ = false, trialAll_ = false, trialBig_ = false; std::vector<Trial> trial_; int64_t trialNext_ = 0;      // the server knows the looks; those being tried
     std::shared_ptr<Queue> outq_;
@@ -71,6 +71,7 @@ private:
     void tick();
     void wake() { wake_ = true; wakeCv_.notify_all(); }
     void hangUp();
+    void anew(Live& v, int64_t now);
     void tryLooks(Live& v, int64_t now);
     void addTrial(int k);
     void dropTrial() { for (auto& t : trial_) looks_.drop(t.way); trial_.clear(); }

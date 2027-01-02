@@ -8,6 +8,7 @@ namespace {
 using Clock = std::chrono::steady_clock;
 int64_t nowMs() { return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count(); }
 const int TICK = 2000, STALL = 6000, CALM = 20000;        // STALL: asked, and nothing came back for this long. CALM: all was fine, the next suspicion waits
+const int SPARE = 3, SPARE_CALM = 8000;                   // see loop()
 const int WAITS[] = {300, 700, 1500, 2500, 4000, 5000};
 }  // namespace
 
@@ -23,12 +24,12 @@ void NetGuard::pause(int ms) {
 }
 
 void NetGuard::loop() {
-    int64_t lastUp = -1, lastDown = -1, since = 0, calm = 0;
+    int64_t lastUp = -1, lastDown = -1, since = 0, calm = 0; int spared = 0;
     while (alive()) {
         pause(TICK);
         if (!alive()) return;
         bool poked; { std::lock_guard<std::mutex> l(m_); poked = poked_; poked_ = false; }
-        if (takeChange()) { recover(false); lastUp = -1; since = calm = 0; continue; }
+        if (takeChange()) { recover(false); lastUp = -1; since = calm = 0; spared = 0; continue; }
         const int64_t u = up(), d = down(), now = nowMs();
         if (lastUp < 0 || d != lastDown) since = 0;
         else if (!since && u > lastUp) since = now;                          // something was asked and nothing has come back since
@@ -36,8 +37,12 @@ void NetGuard::loop() {
         const bool stalled = since && now - since >= STALL;
         if (busy() || (now < calm && !poked) || !(poked || stalled || failing())) continue;
         since = 0;
-        if (online() && !check(CHECK_MS) && alive()) { recover(true); lastUp = -1; calm = 0; }
-        else calm = nowMs() + CALM;                                          // a dead website is not the VPN
+        if (online() && !check(CHECK_MS) && alive()) {
+            // The question was not answered but the apps' own connections still receive: a game or a download goes on. Cutting everything would
+            // end it. Looked at again soon; only when that stays so the connections are made new.
+            if (down() > d && spared < SPARE && !changed()) { spared++; lastUp = -1; calm = nowMs() + SPARE_CALM; continue; }
+            spared = 0; recover(true); lastUp = -1; calm = 0;
+        } else spared = 0, calm = nowMs() + CALM;                                          // a dead website is not the VPN
     }
 }
 

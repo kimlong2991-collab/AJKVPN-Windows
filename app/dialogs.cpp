@@ -308,7 +308,7 @@ SubscriptionDialog::SubscriptionDialog(QWidget* parent) : QDialog(parent) {
     bt->addWidget(close); bt->addWidget(paste); bt->addWidget(fetchBtn_); root->addLayout(bt);
     connect(close, &QPushButton::clicked, this, &QDialog::reject);
     connect(paste, &QPushButton::clicked, this, [this] {
-        QString t = SubscriptionManager::urlIn(QApplication::clipboard()->text());
+        QString t = SubscriptionManager::urlInside(QApplication::clipboard()->text());
         if (t.isEmpty()) { status_->setProperty("role", "error"); status_->style()->polish(status_); status_->setText(L("Clipboard has no https:// URL")); status_->show(); return; }
         url_->setText(t); doFetch();                                  // paste = import right away
     });
@@ -551,7 +551,7 @@ AboutDialog::AboutDialog(QWidget* parent) : QDialog(parent) {
     setWindowTitle(L10n::t("About")); setMinimumWidth(460); setModal(true); setAttribute(Qt::WA_DeleteOnClose); polishDialog(this);
     auto* root = new QVBoxLayout(this); root->setContentsMargins(26, 24, 26, 20); root->setSpacing(10);
     root->addWidget(mkLabel("AJKVPN for Windows", "title"));
-    root->addWidget(mkLabel("Version 1.3.13 · client for the AJK protocol (ajk:// links)", "muted"));
+    root->addWidget(mkLabel("Version 1.3.14 · client for the AJK protocol (ajk:// links)", "muted"));
     root->addWidget(mkLabel("Connects through your AJK server over WS, XHTTP, UDP, DNS or DNS2 (+ TLS, + HTTP proxy/payload), as a local SOCKS5/HTTP proxy or for the whole PC (TUN mode). Locked links (ajk://L1. / ajk://L2.) and subscription locks work like on the phone. Not audited; do not rely on it where your safety depends on it.", ""));
     root->addWidget(new HwidCard(Store::instance().deviceUuid));
     auto* docs = mkBtn("Developer docs — own subscription script, device limit, expiry, expired text, lock encryption", "ghost");

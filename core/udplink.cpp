@@ -311,6 +311,7 @@ void Link::closeSockets() {
 }
 
 void Link::receive(PortP s) {
+    netThread();
     constexpr int MOST = 16;                                                  // so many are decrypted before the lock is taken once for all
     struct In { Bytes plain; int64_t pn; int way; size_t size; LookPathP look; };
     std::vector<uint8_t> b(2048); std::vector<In> in; LiveP of; std::unique_ptr<ChaCha20Poly1305> rx;
@@ -423,6 +424,7 @@ void Link::put(Out&& o) {
     if (first) outq_->cv.notify_one();
 }
 void Link::sender(std::shared_ptr<Queue> q) {
+    netThread();
     std::deque<Out> now;
     for (;;) {
         {
@@ -439,6 +441,7 @@ void Link::sender(std::shared_ptr<Queue> q) {
 // Lives as long as a session does.
 void Link::tick() {
     Fine fine;
+    netThread();
     Guard g(m_);
     auto q = outq_;
     std::thread([q] { sender(q); }).detach();
@@ -449,10 +452,12 @@ void Link::tick() {
         const int64_t now = nowUs();
         while (!old_.empty() && old_.front().at <= now) dropOld();
         const int64_t silent = v->s.silentFor(now);
-        if (!silent) nudgeAt_ = 0;
+        if (!silent) nudgeAt_ = anewAt_ = 0;
         // Nothing comes back: another source port and other server ports often get through where the old ones do not
         const int64_t most = std::max<int64_t>(1200000, std::min<int64_t>(2500000, 6 * v->s.srtt));
-        if (silent > most && now >= nudgeAt_) {
+        if (silent > 0 && !anewAt_) anewAt_ = now - silent + std::max<int64_t>(IDLE_US, std::min<int64_t>(8000000, 4 * v->s.srtt));
+        if (silent > 0 && now >= anewAt_) { anewAt_ = now + 3500000; nudgeAt_ = now + 2000000; anew(*v, now); }
+        else if (silent > most && now >= nudgeAt_) {
             nudgeAt_ = now + std::min<int64_t>(8000000, most + silent / 2);
             ways_->forget(); renewSocket(v->ip.v6); v->s.ask();
         }
@@ -477,6 +482,21 @@ void Link::tick() {
         if (last->s.silentEnd && onQuiet_ && !closed_) onQuiet_();
     }
     if (!connecting_ && (closed_ || !live_ || live_->s.dead >= 0)) closeSockets();
+}
+
+// Some seconds without any answer: what a new login would change (all sockets, the manner the ports are used) changes, but the session and
+// with it every connection of the apps stays. Lock held.
+void Link::anew(Live& v, int64_t now) {
+    Ways& w = *ways_;
+    w.over(true, now);
+    dropTrial();
+    w.forget();
+    try { openSockets(v.ip.v6); } catch (const IoError&) {}                   // no network right now: the old ones stay
+    w.begin(now);
+    if (!w.echo) w.spray = 0;
+    if (!canLook_) w.look = 0;
+    v.s.hop = w.spray;
+    v.s.ask(2 * Ways::SOCKETS);
 }
 
 void Link::moved() {

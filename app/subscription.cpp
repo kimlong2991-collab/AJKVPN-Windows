@@ -51,6 +51,12 @@ QString SubscriptionManager::urlIn(const QString& text) {
     if (t.isEmpty() || t.contains(' ') || t.contains('\n') || t.contains('\t')) return QString();
     return validUrl(t);
 }
+QString SubscriptionManager::urlInside(const QString& text) {
+    static const QRegularExpression re("https://[^\\s\"'<>]+", QRegularExpression::CaseInsensitiveOption);
+    QString u = re.match(text).captured(0);
+    while (!u.isEmpty() && QString(".,;:!)]").contains(u.back())) u.chop(1);
+    return validUrl(u);
+}
 bool SubscriptionManager::sameUrl(const QString& a, const QString& b) {
     auto norm = [](const QString& u) {
         QString x = u.trimmed(); x.replace("{hwid}", Store::instance().deviceUuid, Qt::CaseInsensitive); x = x.section('#', 0, 0);
@@ -97,14 +103,14 @@ void SubscriptionManager::fetchRoute(const QString& urlIn_, bool insecure, const
     QUrl url(u);
     if (!url.isValid() || url.scheme() != "https") { FetchOut o; o.error = "Enter a valid https:// subscription URL (plain http:// is not allowed)"; done(o); return; }
     QNetworkRequest rq(url);
-    rq.setRawHeader("User-Agent", "AJKVPN/1.3.13 (Windows)");
+    rq.setRawHeader("User-Agent", "AJKVPN/1.3.14 (Windows)");
     rq.setRawHeader("Accept", "text/plain, */*");
     rq.setRawHeader("x-hwid", st.deviceUuid.toUtf8());
     rq.setRawHeader("x-pubkey", QByteArray::fromStdString(ajk::lock::devicePublicKey()));          // the seller's script encrypts links (ajk://L2.…) to it
     rq.setRawHeader("x-device-os", "Windows");
     rq.setRawHeader("x-device-os-version", QSysInfo::productVersion().toUtf8());
     rq.setRawHeader("x-device-model", QSysInfo::machineHostName().toUtf8());
-    rq.setRawHeader("x-app-version", "1.3.13");
+    rq.setRawHeader("x-app-version", "1.3.14");
     rq.setTransferTimeout(20000);
     rq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     // HTTP/1.1 only: Qt 6 uses HTTP/2 by default, and a stream reset / GOAWAY from a CDN or panel ended the download at once
@@ -155,6 +161,7 @@ void SubscriptionManager::fetchRoute(const QString& urlIn_, bool insecure, const
         }
         QByteArray raw = r->readAll();
         if (raw.size() > kMaxBytes) { o.error = "Subscription is too large"; next(o); return; }
+        if (raw.startsWith("\xEF\xBB\xBF")) raw.remove(0, 3);                // a byte order mark made a base64 body unreadable
         QString text = QString::fromUtf8(raw);
         if (code < 200 || code > 299) {
             // the script may explain itself (device limit reached, expired, ...): show its short plain-text reason
@@ -227,7 +234,12 @@ SubResult SubscriptionManager::commit(const SubPreview& pv) {
     auto& st = Store::instance();
     for (auto& s : st.subs) if (sameUrl(s.url, pv.url)) {
         SubscriptionInfo copy = s; if (pv.insecure) copy.allowSelfSigned = true;
-        return applyFetched(copy, false, f);
+        const QString id = s.id;
+        SubResult done = applyFetched(copy, false, f);
+        // The user has imported this URL once more: show it. Before, the list stayed on the folder that was open (or the subscription
+        // stayed folded) and it looked as if nothing had been imported.
+        if (done.error.isEmpty()) if (auto* now = st.sub(id)) { now->collapsed = false; st.currentGroup = now->groupId; st.save(); st.notify(); }
+        return done;
     }
     SubscriptionInfo sub; sub.id = Store::newId(); sub.url = pv.url; sub.name = pv.name.trimmed();
     sub.allowSelfSigned = pv.insecure && pv.url.startsWith("https", Qt::CaseInsensitive);

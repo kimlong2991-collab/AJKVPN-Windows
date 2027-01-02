@@ -553,7 +553,7 @@ Bytes Session::poll(int64_t now) {
     const int limit = mss_ - TAG;
     std::vector<Item> items;
     const int64_t upto = pending_ > 0 || ack ? putAck(now) : 0;
-    if (knows && upto) { p8(F_HOP); p8(hop); }
+    if (knows && (upto || probes_ > 0)) { p8(F_HOP); p8(hop); }
     const int base = at();
     if (ping_) { ping_ = false; p8(F_PING); }
     while (at() + 13 <= limit && !ctrl_.empty()) {

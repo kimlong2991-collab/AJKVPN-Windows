@@ -45,8 +45,25 @@ static bool beforeWindows10() {
 }
 #endif
 
+#ifdef Q_OS_WIN
+// Windows 11 saves power on programs whose window is hidden or covered (a browser or a game in front of it): a slower CPU core, and waits of
+// 1 ms that take 16 ms. The VPN carries the traffic of exactly that program in front.
+static void noPowerThrottling() {
+    struct State { ULONG version, control, state; };                         // PROCESS_POWER_THROTTLING_STATE (not in older SDKs)
+    typedef BOOL(WINAPI* Fn)(HANDLE, int, LPVOID, DWORD);
+    HMODULE m = GetModuleHandleW(L"kernel32.dll");
+    Fn set = m ? reinterpret_cast<Fn>(reinterpret_cast<void*>(GetProcAddress(m, "SetProcessInformation"))) : nullptr;
+    if (!set) return;                                                        // Windows 7
+    for (ULONG what : {0x1u | 0x4u, 0x1u}) {                                 // EXECUTION_SPEED | IGNORE_TIMER_RESOLUTION (Windows 11); Windows 10 knows the first
+        State s{1, what, 0};
+        if (set(GetCurrentProcess(), 4 /* ProcessPowerThrottling */, &s, sizeof s)) return;
+    }
+}
+#endif
+
 int main(int argc, char** argv) {
 #ifdef Q_OS_WIN
+    noPowerThrottling();
     // Windows 7 / 8 / 8.1: since 6.8 Qt draws text with DirectWrite functions that these do not have, and every text was invisible
     // (icons and colours were there). The GDI engine, which Qt used before, draws it. Must be set before QApplication exists.
     const bool oldWindows = beforeWindows10();
@@ -57,7 +74,7 @@ int main(int argc, char** argv) {
     // ... and the few parts that the app does not paint itself look like on Windows 10 / 11, not like Aero glass or Windows 7 Classic
     if (oldWindows) if (QStyle* s = QStyleFactory::create("Fusion")) app.setStyle(s);
 #endif
-    app.setApplicationName("AJKVPN"); app.setOrganizationName("AJKVPN"); app.setApplicationVersion("1.3.13");
+    app.setApplicationName("AJKVPN"); app.setOrganizationName("AJKVPN"); app.setApplicationVersion("1.3.14");
     app.setQuitOnLastWindowClosed(false);
     QFont f = app.font(); f.setPointSizeF(10); app.setFont(f);
 

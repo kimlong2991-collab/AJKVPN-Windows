@@ -20,6 +20,16 @@ static int bad = 0;
 #define CHECK(x, ...) do { if (!(x)) { bad++; printf("FAILED line %d: %s ", __LINE__, #x); printf(__VA_ARGS__); printf("\n"); } } while (0)
 static std::string why(const std::string& l) { try { Profile::parse(l); return ""; } catch (const std::exception& e) { return e.what(); } }
 
+// A dead spot: with an app's connection open the session waits for 18 s, without one it ends after 3 s.
+static void deadSpot() {
+    for (const bool open : {true, false}) {
+        udp::Config c; udp::Session s(c, 0, Bytes(8, 1), Bytes(32, 2), Bytes(32, 3));
+        if (open) { auto st = s.openStream(); const uint8_t x[4] = {1, 2, 3, 4}; s.write(0, *st, x, 4); } else s.ask();
+        int64_t t = 0;
+        for (; s.dead < 0 && t < 40000000; t += 1000) while (!s.poll(t).empty()) {}
+        CHECK(s.silentEnd && (open ? t > 17900000 && t < 18300000 : t > 2900000 && t < 3300000), "%s: ended after %.1f s", open ? "open" : "idle", (double)t / 1e6);
+    }
+}
 static void profile() {
     const std::string base = "ajk://s%20x@1.2.3.4:80?type=udp&security=none&ports=";
     for (const char* r : {"10000-65535", "10000%E2%80%9365535", "10000%E2%80%9465535", "10000~65535", "10000:65535", "10000%20-%2065535"}) {
@@ -97,7 +107,7 @@ static void game(Client& c, double secs, const char* what) {
 
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IOLBF, 0);
-    profile(); looks();
+    profile(); deadSpot(); looks();
     if (argc < 2) { printf(bad ? "%d FAILED\n" : "udp type: link, looks and packet mask OK\n", bad); return bad != 0; }
     servers();
     Profile p = Profile::parse(argv[1]); const double secs = argc > 2 ? atof(argv[2]) : 0;
